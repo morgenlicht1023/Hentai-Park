@@ -14,6 +14,8 @@ mod source_service;
 mod storage;
 mod storage_usage;
 pub use storage_usage::*;
+mod subtitle_cache;
+pub use subtitle_cache::SavedSubtitle;
 mod tavern;
 mod tavern_chat;
 pub use contract::*;

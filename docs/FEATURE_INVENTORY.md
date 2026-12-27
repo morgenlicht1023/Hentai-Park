@@ -133,6 +133,14 @@
 | [VideoMenu.kt](../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/VideoMenu.kt) | 4 | 7 | 播放就绪后可见详细信息、倍速、字幕、选集 | 3 |
 | [VideoMotion.kt](../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/VideoMotion.kt) | 0 | 0 | — | 0 |
 | [VideoReader.kt](../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/VideoReader.kt) | 26 | 11 | 保存失败、媒体播放失败、保存失败，请重试、刷新 | 1 |
+| [VideoSubtitleContext.kt](../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/VideoSubtitleContext.kt) | 0 | 0 | — | 0 |
+| [VideoSubtitleMemory.kt](../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/VideoSubtitleMemory.kt) | 0 | 0 | — | 0 |
+| [VideoSubtitlePanel.kt](../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/VideoSubtitlePanel.kt) | 60 | 41 | 收起、展开、重试、全选 | 24 |
+| [VideoSubtitleQuery.kt](../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/VideoSubtitleQuery.kt) | 0 | 10 | 中文、日文、未知、俄语 | 0 |
+| [VideoSubtitleSearch.kt](../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/VideoSubtitleSearch.kt) | 0 | 11 | 搜索、文件过大、搜索词无效、来源响应超时 | 7 |
+| [VideoSubtitleSession.kt](../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/VideoSubtitleSession.kt) | 0 | 0 | — | 0 |
+| [VideoSubtitleTimeline.kt](../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/VideoSubtitleTimeline.kt) | 0 | 0 | — | 0 |
+| [VideoSubtitleView.kt](../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/VideoSubtitleView.kt) | 0 | 0 | — | 0 |
 | [VoiceDirectory.kt](../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/VoiceDirectory.kt) | 8 | 12 | 全部、类型、视频、语言 | 1 |
 | [VoicePlaybackService.kt](../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/VoicePlaybackService.kt) | 0 | 0 | — | 0 |
 | [VoicePlayer.kt](../clients/android/app/src/main/kotlin/com/hentaipark/hentai_park/VoicePlayer.kt) | 24 | 14 | 播放、后台播放、播放设置、离线播放 | 0 |

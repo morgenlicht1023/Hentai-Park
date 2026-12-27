@@ -462,6 +462,31 @@ private fun ShortVideoTailContent(
     }
 }
 
+/** 竖屏操作区的「字幕」入口；只显示文字，避免与信息按钮共用同一个图标的含义。 */
+@Composable
+private fun ShortSubtitleButton(label: String, prefs: ReaderPreferences, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(ParkRadii.small),
+        color = ParkScrims.control,
+        contentColor = ParkScrims.onScrim,
+        modifier = Modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 36.dp)
+            .semantics {
+                role = Role.Button
+                stateDescription = label
+            },
+    ) {
+        Text(
+            text = prefs.tr("字幕"),
+            style = MaterialTheme.typography.labelSmall,
+            color = ParkScrims.onScrim,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = ParkGap.s, vertical = 8.dp),
+        )
+    }
+}
+
 @Composable
 private fun ShortVideoInfoButton(
     showInfo: Boolean,
@@ -1041,6 +1066,8 @@ internal fun VerticalMovies(
     onOpenDetail: ((JSONObject) -> Unit)? = null,
     onSettingsChanged: (() -> Unit)? = null,
     dramaWork: LibraryWork? = null,
+    subtitleSession: VideoSubtitleSession? = null,
+    subtitleEpisode: String? = null,
 ) {
     if (clips.isEmpty()) return
     val context = LocalContext.current.applicationContext
@@ -1111,7 +1138,44 @@ internal fun VerticalMovies(
     var showDramaEpisodes by remember { mutableStateOf(false) }
     var showDramaSpeed by remember { mutableStateOf(false) }
     var seekRevision by remember(current?.identity) { mutableIntStateOf(0) }
-    val modalOpen = showComments || showSiteSettings
+    // 字幕会话跟着已停稳的当前页走：滑到下一条时旧会话失效，预加载页不恢复也不检索。
+    // 与详情内联播放同一集时沿用调用方传入的会话，由调用方负责失效。
+    val inheritedSubtitles = subtitleSession?.takeIf { current?.episode == subtitleEpisode && subtitleEpisode != null }
+    val videoSubtitles = remember(current?.identity) { inheritedSubtitles ?: VideoSubtitleSession() }
+    var subtitleVersion by remember(videoSubtitles) { mutableIntStateOf(0) }
+    DisposableEffect(videoSubtitles) {
+        val previous = videoSubtitles.onChange
+        videoSubtitles.onChange = { previous(); subtitleVersion++ }
+        onDispose {
+            videoSubtitles.onChange = previous
+            if (videoSubtitles !== inheritedSubtitles) videoSubtitles.invalidate()
+        }
+    }
+    var showSubtitles by remember(current?.identity) { mutableStateOf(false) }
+    val subtitleLayer = remember { java.util.concurrent.atomic.AtomicReference<VideoSubtitleView?>() }
+    val subtitleContext = remember(current, source, dramaWork) {
+        current?.let {
+            // 短剧集与内联播放用同一把分集键（作品号加分集号）；普通短视频只认原站给的附件身份。
+            val work = dramaWork
+            val chapterKey = when {
+                work != null -> ChapterKey(source, it.work, it.episode)
+                it.attachment != null -> attachmentChapter(it.episode)?.let { id -> ChapterKey(source, it.work, id) }
+                else -> null
+            }
+            VideoSubtitleContext(
+                chapterKey,
+                work?.workId,
+                subtitleTitle(work?.title ?: it.title, work?.workId ?: it.work),
+                if (work != null) it.title else null,
+            )
+        }
+    }
+    RememberVideoSubtitles(store, prefs, subtitleContext?.key, videoSubtitles)
+    val subtitlePlayer = active?.player
+    if (subtitlePlayer != null && subtitleContext != null) {
+        SyncVideoSubtitles(subtitlePlayer, videoSubtitles, view = { subtitleLayer.get() }, onApplied = {})
+    }
+    val modalOpen = showComments || showSiteSettings || showSubtitles
     val playbackVisible = foreground && !appLocked && !modalOpen && !dragging && playback != null &&
         (!drama || !pager.isScrollInProgress)
     // 预测页回弹时保留原页的暂停状态。
@@ -1136,6 +1200,9 @@ internal fun VerticalMovies(
     val scope = rememberCoroutineScope()
     val fetchMore by rememberUpdatedState(more)
 
+    if (showSubtitles && subtitlePlayer != null && subtitleContext != null) {
+        VideoSubtitlePanel(subtitleContext, videoSubtitles, subtitlePlayer) { showSubtitles = false }
+    }
     LaunchedEffect(current?.identity, feed.size, onTail) {
         if (onTail || settledPage >= feed.size - maxOf(3, ahead + 1)) fetchMore()
     }
@@ -1349,12 +1416,26 @@ internal fun VerticalMovies(
                         }
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             if (player != null) {
+                                var pageView by remember(player) { mutableStateOf<PlayerView?>(null) }
                                 AndroidView(
                                     factory = { PlayerView(it).apply { useController = false } },
-                                    update = { it.player = player },
-                                    onRelease = { it.player = null },
+                                    update = { it.player = player; pageView = it },
+                                    onRelease = { it.player = null; pageView = null },
                                     modifier = Modifier.fillMaxSize(),
                                 )
+                                // 外部字幕层只挂在当前页的画面上；换页时旧页先释放，新页再建立。
+                                val view = pageView
+                                if (view != null && clip.identity == current?.identity && subtitleContext != null) {
+                                    DisposableEffect(view, player, videoSubtitles) {
+                                        val layer = VideoSubtitleView(view, player)
+                                        subtitleLayer.set(layer)
+                                        videoSubtitles.onChange()
+                                        onDispose {
+                                            layer.release()
+                                            if (subtitleLayer.get() === layer) subtitleLayer.set(null)
+                                        }
+                                    }
+                                }
                             }
                             if (nearby && !frameShown && clip.coverUrl.isNotBlank() && images != null) {
                                 OnlinePicture(
@@ -1698,6 +1779,19 @@ internal fun VerticalMovies(
                                     }
                                 }
                                 Spacer(Modifier.width(ParkGap.s))
+                                if (subtitlePlayer != null) {
+                                    Spacer(Modifier.width(ParkGap.s))
+                                    ShortSubtitleButton(
+                                        // 读取版本号只为跟随会话变化重组；模式本身不是快照状态。
+                                        label = run { subtitleVersion; when (videoSubtitles.mode) {
+                                            Mode.OFF -> prefs.tr("关闭字幕")
+                                            Mode.INTERNAL -> prefs.tr("视频自带字幕")
+                                            // 按钮上固定写「字幕」，读屏的状态描述报出正在显示的字幕文件（来自搜索或设备），没有文件名时说「搜索字幕」。
+                                            Mode.EXTERNAL -> videoSubtitles.loaded?.name ?: prefs.tr("搜索字幕")
+                                        } },
+                                        prefs = prefs,
+                                    ) { showSubtitles = true }
+                                }
                                 ShortVideoInfoButton(showInfo = !clean, prefs = prefs) {
                                     clean = !clean
                                     expanded = false

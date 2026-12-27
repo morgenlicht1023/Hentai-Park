@@ -27,6 +27,7 @@ internal fun StoragePage(store: ProgressStore, prefs: ReaderPreferences, changed
     var error by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
     var deleting by remember { mutableStateOf(false) }
+    var clearingSubtitles by remember { mutableStateOf(false) }
     var sources by remember { mutableStateOf<List<JSONObject>?>(null) }
     var selected by remember { mutableStateOf<JSONObject?>(null) }
     LaunchedEffect(revision) {
@@ -56,6 +57,11 @@ internal fun StoragePage(store: ProgressStore, prefs: ReaderPreferences, changed
         changed()
         prefs.tr("缓存已清除")
     }
+    // 记忆先取消未完成的恢复与旧写入再清目录，避免清掉的内容被晚到的写入落回来。
+    fun clearSubtitles() = operate {
+        check(!VideoSubtitleMemory.of(store).clear()) { "clear video subtitles" }
+        prefs.tr("已清理字幕缓存")
+    }
     fun bytes(value: ULong?) = value?.let { Formatter.formatShortFileSize(context, it.toLong()) } ?: prefs.tr("计算中…")
     BackHandler { if (!busy) back() }
     SettingsLayout(prefs, prefs.tr("存储空间"), back, backEnabled = !busy) {
@@ -83,6 +89,14 @@ internal fun StoragePage(store: ProgressStore, prefs: ReaderPreferences, changed
                     StorageAmount(prefs.tr("备份文件"), bytes(usage?.backups))
                     SettingsDivider()
                     StorageAmount(prefs.tr("全部下载"), bytes(usage?.downloads?.values?.sum()))
+                }
+            }
+            item {
+                // 分集记住的外部字幕文件与偏移；清理后离线无法再恢复。
+                SettingsGroup {
+                    StorageAmount(prefs.tr("字幕缓存"), bytes(usage?.videoSubtitles))
+                    SettingsDivider()
+                    SettingAction(prefs.tr("清除"), prefs.tr("清理后将无法离线恢复字幕"), !busy) { clearingSubtitles = true }
                 }
             }
             if (usage?.downloads?.isNotEmpty() == true) item {
@@ -119,6 +133,10 @@ internal fun StoragePage(store: ProgressStore, prefs: ReaderPreferences, changed
             val count=withContext(Dispatchers.IO){store.deleteReadDownloads()};changed()
             prefs.tr("已删除 {value0} 个章节",mapOf("value0" to count.toString()))
         }}) {Text(prefs.tr("删除"))}},dismissButton={TextButton(onClick={deleting=false}){Text(prefs.tr("取消"))}})
+    if (clearingSubtitles) AlertDialog(onDismissRequest={clearingSubtitles=false},title={Text(prefs.tr("清理字幕缓存"))},
+        text={Text(prefs.tr("清理后将无法离线恢复字幕"))},
+        confirmButton={TextButton(onClick={clearingSubtitles=false;clearSubtitles()}){Text(prefs.tr("确定"))}},
+        dismissButton={TextButton(onClick={clearingSubtitles=false}){Text(prefs.tr("取消"))}})
     sources?.let { sites ->
         AlertDialog(onDismissRequest={sources=null},title={Text(prefs.tr("清除哪个站点的 Cookie？"))},
             text={LazyColumn {items(sites,key={it.getString("key")}){site->
@@ -132,6 +150,8 @@ internal fun StoragePage(store: ProgressStore, prefs: ReaderPreferences, changed
             confirmButton={TextButton(onClick={selected=null;operate {
                 sourceCall(context){s,r->s.clearSiteCookies(key,AndroidRecoveryBrowser,r); HomeSnapshots.invalidate(context, key)}
                 AndroidSources.clearSource(key)
+                // 站点数据连同该站记住的字幕一起释放，避免离线残留。
+                VideoSubtitleMemory.of(store).releaseForSource(key)
                 prefs.tr("已清除 {value0} 的 Cookie",mapOf("value0" to name))
             }}){Text(prefs.tr("清除"))}},dismissButton={TextButton(onClick={selected=null}){Text(prefs.tr("取消"))}})
     }

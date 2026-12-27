@@ -50,6 +50,21 @@ internal object AndroidSources {
         service?.setSiteDnsFallback(enabled)
     }
 
+    private fun subtitleSettings(context: Context) =
+        context.applicationContext.getSharedPreferences("subtitle_sources", Context.MODE_PRIVATE)
+
+    /** 旧版仅记录停用项。AVSub 需要明确启用，旧用户也默认关闭。 */
+    fun disabledSubtitleSources(context: Context): Set<String> {
+        val settings = subtitleSettings(context)
+        val disabled = settings.getStringSet("disabled", emptySet()).orEmpty()
+        return if (settings.contains("avsubConfigured")) disabled.toSet() else disabled + "avsub"
+    }
+
+    fun updateSubtitleSources(context: Context, disabled: Set<String>) {
+        check(subtitleSettings(context).edit().putStringSet("disabled", disabled)
+            .putBoolean("avsubConfigured", true).commit())
+    }
+
     @Synchronized fun attach(activity: android.app.Activity) {
         this.activity = java.lang.ref.WeakReference(activity)
         if (service != null) setSourceAppForeground(true)

@@ -124,7 +124,7 @@ internal fun FeedArticle(
     }
     selected?.takeIf { it in media.indices }?.let { index ->
         BackHandler { selected = null }
-        DetailGallery(source, id, title, media, index, images, prefs, onClose = { selected = null }) { selected = it }
+        DetailGallery(store, source, id, title, media, index, images, prefs, workCode = detail?.optString("workCode")?.takeIf { it.isNotBlank() }, onClose = { selected = null }) { selected = it }
         return
     }
     UseReaderToolbar()

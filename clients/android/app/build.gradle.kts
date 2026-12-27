@@ -91,6 +91,7 @@ val buildCore by tasks.registering(Exec::class) {
     inputs.dir(repo.resolve("assets/i18n"))
     inputs.files(repo.resolve("assets/public-contract.json"), repo.resolve("assets/search/TSCharacters.txt"),
         repo.resolve("assets/block-vocabulary.json"), repo.resolve("assets/sources/index.json"))
+    inputs.dir(repo.resolve("assets/sources/subtitles"))
     inputs.dir(repo.resolve("tools/park-bindgen"))
     inputs.property("abis", targets)
     outputs.dir(generated)

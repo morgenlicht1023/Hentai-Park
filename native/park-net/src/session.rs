@@ -14,6 +14,8 @@ pub enum Purpose {
     ExternalImage,
     Repository,
     Translation,
+    /// 字幕来源：与视频站点隔离、不携带任何凭据的分区。
+    Subtitle,
 }
 impl Purpose {
     pub(crate) fn credentials(self) -> bool {

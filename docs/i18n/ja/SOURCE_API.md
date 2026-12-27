@@ -584,7 +584,8 @@ await this.http.request({
 | `CLOUDFLARE` | 「認証する」：内蔵ブラウザを開く |
 | `CONFIRM_REQUIRED` | 「確認する」：プラグインが宣言したアクセス確認をユーザーが終えるのを待つ（`extra.url` が確認ページ） |
 | `LOGIN_REQUIRED` | 「ログインする」：サイト設定のアカウント欄を開く |
-| `NOT_FOUND` | 「コンテンツがありません」を表示 |
+| `NOT_FOUND` | 「コンテンツがありません」を表示。字幕ソースの `search` が投げた場合は一致なしを意味し、空リストとして扱う |
+| `RATE_LIMITED` | 字幕ソースのみで認識：ソースのレート制限と状態コードを表示し、後で再試行する |
 | `BLOCKED` | 「アクセス制限」を表示（IP の遮断、上限到達など）。画像は再試行しない |
 | `NETWORK` | 「ネットワークに接続できません」と理由、「再試行」を表示 |
 | `HTTP` / `PARSE` / `UNSUPPORTED` / `CONFIG` | プラグインのメッセージと「再試行」を表示 |
@@ -786,3 +787,105 @@ liveChatEvent(state, event) {
 酒場ソースは `type: 'tavern', category: 'tavern'` を宣言し、一覧項目に `mediaKind: 'tavern'` と `tavernKind: 'character' | 'lorebook'` を設定します。`tavernAsset(id)` の実装で能力が自動公開されます。完全な JSON は `{kind, format: 'json', data}`、標準カード情報を含む PNG は `{kind: 'character', format: 'png', url}` を返します。URL と全リダイレクトは宣言ドメイン内の認証情報を含まない公開 HTTPS に限り、上限は 12 MiB です。表紙のみの画像や外部スクリプトを使わないでください。
 
 共通 Rust サービスを使うクライアントと Web サーバーは `{kind: 'character', format: 'charx', url}` にも対応します。アーカイブ直下の `card.json` を JSON キャラクターカードとして保存します。アーカイブは一時ファイルに書き込み、上限は 192 MiB です。展開後のカードの上限は 12 MiB です。
+
+## 動画字幕のソース
+
+動画プレーヤーのオンライン字幕は、専用の字幕ソース一覧 [`assets/sources/subtitles/index.json`](../../../assets/sources/subtitles/index.json) を使います。`assets/sources/index.json` には登録されないため、サイト一覧、ホーム、作品検索、お気に入り、視聴進捗には表示されません。字幕ソースはアプリに同梱され、ビルド時に一覧から登録されます。リポジトリからインストールや更新はしません。
+
+### 有効・無効の切り替え
+
+- この節の有効・無効の切り替えは、字幕検索パネルを備えたバージョンに当てはまります。AVSub は初期状態で無効で、字幕の詳細ページのみを開きます。迅雷と Subtitle Cat は初期状態で有効です。ユーザーは字幕メニューの「ソース管理」でソースごとに有効・無効を切り替えます。設定は現在のデータパーティションごとに保存され、1 回の検索で選ぶソースとは別扱いです。
+- ソースを無効にするとそのソースは検索されず、進行中の検索とダウンロードは取り消され、そのソースの候補は無効になります。再度有効にしたあとは、ユーザーがもう一度検索します。
+- すべて無効にするとオンライン検索は使えなくなり、「ソース管理」とローカル読み込みだけが残ります。表示中の字幕とローカル読み込みは、ソースの有効・無効の影響を受けません。
+
+### 一覧のフィールド
+
+`index.json` は配列で、各要素が同じディレクトリのスクリプト 1 件に対応します。ビルド時に 1 件ずつ検証し、1 つでも違反があるとビルドが失敗します。
+
+```json
+[
+  {
+    "providerId": "xunlei",
+    "name": "迅雷",
+    "version": "0.1.2",
+    "apiVersion": 2,
+    "file": "xunlei.js",
+    "status": "verified",
+    "searchHosts": ["api-shoulei-ssl.xunlei.com"],
+    "downloadHosts": ["subtitle.v.geilijiasu.com"],
+    "actions": ["load"]
+  }
+]
+```
+
+| フィールド | 規則 |
+| --- | --- |
+| `providerId` | スクリプトの `key` と同じ安定な ID。`[A-Za-z0-9_-]` の 1〜100 文字、`_app` は不可、一覧内で重複不可 |
+| `name` | 空でない表示名 |
+| `version` | スクリプトの `version` と完全一致 |
+| `apiVersion` | 固定値 `2` |
+| `file` | このディレクトリ内のスクリプト名。`.` で始まらず、`/`、`\`、`:` を含まない |
+| `status` | `verified` は検索ホストとダウンロードホストの両方を確認済み、`search-only` は検索ホストのみ確認済みで直接読み込み不可 |
+| `searchHosts` | 空でない配列。`search` がアクセスできるホスト。ASCII の英数字、`.`、`-` だけの完全一致の小文字表記で、スキーム、パス、ポート、末尾のドットを含まず、重複しない |
+| `downloadHosts` | ダウンロード先として許可するホスト。規則は `searchHosts` と同じ。`verified` では空にできず、`search-only` では空配列 |
+| `actions` | 空でない配列。`load`（ダウンロードして読み込む）か `openPage`（ウェブページを開く）で、重複不可。`load` を含むなら `downloadHosts` は空にできない |
+
+### スクリプトの能力
+
+字幕スクリプトはサイトスクリプトと同じく `Park.register` で登録します。`type` は固定で `subtitle`、`key` と `version` は一覧と一致させ、`domains` に検索ホストを並べます。ランタイムはソースを開くときにも一覧とスクリプトを照合し、不一致は非互換として扱います。
+
+```js
+async search({ keyword }) {}  // 必須: {items, partial} を返す
+download(candidateId) {}      // load を宣言した場合のみ必要: {url, formatHint} を返す
+```
+
+- `search({ keyword })`: `keyword` は前後の空白を除いた検索語で、ユーザーが検索を確定したときだけ送られます。動画サイトの Cookie、再生アドレス、ページアドレスは含みません。`items` は候補の配列で、一致しなければ空配列です。`partial` が `true` なら結果が不完全です。認証ページ、レート制限、構造の異常は必ずエラーにし、空リスト扱いにしません。
+- エラーの意味: レート制限は `RATE_LIMITED`、人の認証が必要な場合は `CONFIRM_REQUIRED` か `CLOUDFLARE` を投げると、ホストはそれぞれレート制限と要認証に分類します。一致がない場合は空配列を返すことも `NOT_FOUND` を投げることもでき、両者は等価です。
+- 候補は `{candidateId, name, language?, formatHint?, edition?, action}` という形です。`candidateId` は空ではなく現在の検索内で一意ですが、スクリプト内の記述子テーブルへの索引にすぎず、1 回の検索が返す結果の同じまとまりの中でのみ有効です。検索し直すと古い `candidateId` は別の項目を指している可能性があり、呼び出し側は最新の検索が返した候補だけを使えます。`name` は空であってはならず、`action` は一覧の `actions` に含まれる必要があり、宣言されていない操作はホストが拒否します。
+- `action` が `openPage` の候補には空でない `page`（字幕があるウェブページのアドレス。HTTPS、ポート 443、認証情報なしで、ホストが一覧の `searchHosts` のいずれかと完全一致）が必須です。`page` がないか空なら検索全体を解析失敗として扱い、アドレスの規則を満たさない候補は破棄して結果を不完全とします。ほかの操作は `page` を読みません。
+- `search` が返った時点で、ホストが `load` 候補ごとに `download(candidateId)` を呼び、`{url, formatHint}` を得ます。ユーザーが候補を選ぶと、ホストはそのアドレスを直接ダウンロードします。`url` は認証情報を含まない HTTPS アドレスで、ホストが一覧の `downloadHosts` のいずれかと完全一致していなければならず、そうでなければホストはダウンロードを拒否します。ダウンロードアドレスはホストのメモリにだけ残り、候補一覧には入りません。
+
+### ホストの制約
+
+- `search` がアクセスできるのは `searchHosts` だけで、`download` が解決したアドレスは `downloadHosts` に属していなければなりません。リダイレクトのたびに宛先を再検証し、TLS 検証は維持します。
+- 字幕リクエストはソース別に分けた専用セッションを使い、動画サイトの Cookie、アカウント、独自リクエストヘッダーを乗せず、ブラウザーへのフォールバックもしません。
+- 字幕リクエストは `Accept-Encoding: identity` を送り、1 ファイルの上限は 4 MiB で、非圧縮のバイト数で数えます。
+- 候補は自分のソースの中でのみ有効です。ホストはスクリプトの `candidateId` をそのまま渡さず、検索のたびにソースと検索のまとまりに結び付いた不透明な ID へ書き換えます。`download` / `page` の際には許可表と照合し、以前のまとまりの ID、別のソースの ID、無効にしたソースや閉じたセッションの ID は拒んで再検索を促します。
+- 1 回の検索は 10 秒の予算を共有し、スクリプトの `search` と、ホストが `load` 候補ごとに `download(candidateId)` を呼ぶ処理を含みます。ホストが字幕ファイルをダウンロードする時間は別途 20 秒です。リクエストオプション `timeout`（0 以上の整数、ミリ秒）は待ち時間を縮めることしかできません。実際のタイムアウトは指定値と現在の呼び出しの残り時間の小さい方になり、省略時は残り時間と等しくなります。
+
+### 例: 迅雷
+
+`https://api-shoulei-ssl.xunlei.com/oracle/subtitle?name={語}` はあいまい一致の JSON を返し、`data` の各行に `url`、`name`、任意の `languages` が入ります。スクリプトは、ダウンロードホスト上にあり HTTPS でファイル名が `.ass`, `.ssa`, `.srt` か `.vtt` で終わる行だけを残します。`name` が文字列でない行や `languages` が配列でない行も、検索全体を失敗させずに読み飛ばし、`data` が配列でなければすぐエラーにします。検索のリクエストは常にネイティブモード（`mode: 'native'`）で、ブラウザにはフォールバックしません。ダウンロードホストが一覧にない場合や、アドレスに認証情報が含まれる場合は、やはりホストが拒否します。
+
+```js
+const SEARCH = 'https://api-shoulei-ssl.xunlei.com/oracle/subtitle?name='
+const DOWNLOAD = 'https://subtitle.v.geilijiasu.com/'
+const downloads = new Map()
+const mistyped = (value, check) => value != null && !check(value)
+Park.register({
+  key: 'xunlei', name: '迅雷', version: '0.1.2', apiVersion: 2,
+  type: 'subtitle', homepage: 'https://api-shoulei-ssl.xunlei.com',
+  domains: ['api-shoulei-ssl.xunlei.com'],
+  async search({keyword}) {
+    downloads.clear()
+    const rows = JSON.parse(await this.http.text(SEARCH + encodeURIComponent(keyword), {mode: 'native'})).data
+    if (!Array.isArray(rows)) throw new Error('invalid_response')
+    const items = []
+    for (const row of rows) {
+      if (typeof row?.url !== 'string' || !row.url.startsWith(DOWNLOAD)) continue
+      if (mistyped(row.name, v => typeof v === 'string') || mistyped(row.languages, Array.isArray)) continue
+      const file = row.url.split(/[?#]/)[0].split('/').pop()
+      if (!/\.(vtt|srt|ass|ssa)$/i.test(file)) continue
+      const candidateId = String(items.length)
+      const formatHint = file.split('.').pop().toLowerCase()
+      downloads.set(candidateId, {url: row.url, formatHint})
+      items.push({
+        candidateId, name: row.name || file, action: 'load', formatHint,
+        ...(row.languages?.length ? {language: row.languages.join('/')} : {}),
+      })
+    }
+    return {items, partial: false}
+  },
+  download(candidateId) { return downloads.get(candidateId) },
+})
+```

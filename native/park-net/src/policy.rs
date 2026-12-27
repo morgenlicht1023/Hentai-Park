@@ -55,6 +55,20 @@ pub fn authorize(url: &Url, domains: &[String]) -> Result<(), Error> {
     Ok(())
 }
 
+/// 字幕来源只接受与允许名单逐项相等的主机：HTTPS、443 端口、无 userinfo，
+/// 不匹配子域、通配项、大小写或尾点变体。
+/// 空 userinfo（`https://@host/`）在解析时就被丢弃，要拒绝它只能在解析之前看原文。
+pub fn subtitle_target(url: &Url, allowed: &[String]) -> bool {
+    url.scheme() == "https"
+        && url.port_or_known_default() == Some(443)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && match url.host() {
+            Some(url::Host::Domain(host)) => allowed.iter().any(|domain| domain.as_str() == host),
+            _ => false,
+        }
+}
+
 pub(crate) fn redirect(
     from: &Url,
     to: &Url,

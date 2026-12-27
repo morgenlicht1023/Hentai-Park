@@ -298,6 +298,22 @@ impl Transport {
             .store(enabled, std::sync::atomic::Ordering::Release);
     }
 
+    /// 站点 DNS 回退只对既有站点类用途开放；字幕来源固定按全公网地址解析。
+    fn address_policy(&self, purpose: Purpose) -> AddressPolicy {
+        let fallback = match purpose {
+            Purpose::Source | Purpose::Media | Purpose::ExternalImage | Purpose::Translation => {
+                self.site_dns_fallback
+                    .load(std::sync::atomic::Ordering::Acquire)
+            }
+            Purpose::Repository | Purpose::Subtitle => false,
+        };
+        if fallback {
+            AddressPolicy::SiteDnsFallback
+        } else {
+            AddressPolicy::AllPublic
+        }
+    }
+
     pub fn new(proxy: Option<ProxyResolver>, roots: RootCertStore) -> Result<Self, Error> {
         let tls = Self::tls_builder()?
             .with_root_certificates(roots)
@@ -512,10 +528,7 @@ impl Transport {
                     .await?;
                 let mut data = Vec::new();
                 while let Some(chunk) = response.next_chunk().await? {
-                    if chunk.len() > max_bytes - data.len() {
-                        return Err(Error::Limit);
-                    }
-                    data.extend_from_slice(&chunk);
+                    push_chunk(&mut data, &chunk, max_bytes)?;
                 }
                 if !head && !data.is_empty() {
                     if let Some(encoding) = response.headers.get(header::CONTENT_ENCODING) {
@@ -693,7 +706,11 @@ impl Transport {
             let target_allowed = match session.purpose() {
                 crate::Purpose::ExternalImage => public_image_https(url),
                 crate::Purpose::Media => public_https(url),
-                _ => true,
+                // 字幕来源逐跳只认精确列入的 HTTPS 主机，其余用途沿用声明域校验。
+                crate::Purpose::Subtitle => crate::policy::subtitle_target(url, domains),
+                crate::Purpose::Source
+                | crate::Purpose::Repository
+                | crate::Purpose::Translation => true,
             };
             if !target_allowed {
                 return Err(Error::Blocked);
@@ -718,17 +735,8 @@ impl Transport {
             } else {
                 None
             };
-            let fallback = matches!(
-                session.purpose(),
-                Purpose::Source | Purpose::Media | Purpose::ExternalImage | Purpose::Translation
-            ) && self
-                .site_dns_fallback
-                .load(std::sync::atomic::Ordering::Acquire);
-            let addresses = if fallback {
-                AddressPolicy::SiteDnsFallback
-            } else {
-                AddressPolicy::AllPublic
-            };
+            let addresses = self.address_policy(session.purpose());
+            let fallback = matches!(addresses, AddressPolicy::SiteDnsFallback);
             let mut outbound_headers = request.headers.clone();
             if original_chain && declared && public_https(url) {
                 if scope == HostScope::PluginHttp {
@@ -1006,6 +1014,15 @@ fn decode(mut bytes: Vec<u8>, encodings: &str, limit: usize) -> Result<Vec<u8>, 
     Ok(bytes)
 }
 
+/// 按实读累计响应体：超过上限即整次失败，不保留已读部分。
+fn push_chunk(data: &mut Vec<u8>, chunk: &[u8], max_bytes: usize) -> Result<(), Error> {
+    if chunk.len() > max_bytes - data.len() {
+        return Err(Error::Limit);
+    }
+    data.extend_from_slice(chunk);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1123,5 +1140,244 @@ mod tests {
         );
         epoch1.cancel();
         assert!(pool.checkout(&key1, &epoch1, true).is_none());
+    }
+
+    #[test]
+    fn subtitle_purpose_keeps_public_dns_without_site_fallback() {
+        let t = Transport::new(None, Transport::public_roots()).expect("transport");
+        t.set_site_dns_fallback(true);
+        assert!(matches!(
+            t.address_policy(Purpose::Source),
+            crate::connect::AddressPolicy::SiteDnsFallback
+        ));
+        for purpose in [Purpose::Subtitle, Purpose::Repository] {
+            assert!(matches!(
+                t.address_policy(purpose),
+                crate::connect::AddressPolicy::AllPublic
+            ));
+        }
+        t.set_site_dns_fallback(false);
+        assert!(matches!(
+            t.address_policy(Purpose::Source),
+            crate::connect::AddressPolicy::AllPublic
+        ));
+    }
+
+    #[test]
+    fn subtitle_partitions_isolate_sources_and_never_persist_cookies() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = Sessions::new(dir.path());
+        let a = sessions
+            .partition("_subtitle_a", Purpose::Subtitle)
+            .unwrap();
+        assert_eq!(
+            a.id,
+            sessions
+                .partition("_subtitle_a", Purpose::Subtitle)
+                .unwrap()
+                .id
+        );
+        assert_ne!(
+            a.id,
+            sessions
+                .partition("_subtitle_b", Purpose::Subtitle)
+                .unwrap()
+                .id
+        );
+        let site = sessions.partition("site", Purpose::Source).unwrap();
+        assert_ne!(a.id, site.id);
+        assert_ne!(
+            a.id,
+            sessions
+                .partition("_subtitle_a", Purpose::Source)
+                .unwrap()
+                .id
+        );
+        // 字幕分区从不落 Cookie 目录：即使同名站点分区已经建立。
+        let encoded =
+            |owner: &str| -> String { owner.bytes().map(|b| format!("{b:02x}")).collect() };
+        let jars = dir.path().join("cookie_jars");
+        assert!(!jars.join(encoded("_subtitle_a")).exists());
+        assert!(!jars.join(encoded("_subtitle_b")).exists());
+    }
+
+    #[test]
+    fn subtitle_stream_limit_fails_whole_and_rejects_bad_compression() {
+        use std::io::Write;
+        // 没有 Content-Length 也按实读计数：超限整次失败，不返回已读部分。
+        let mut data = Vec::new();
+        push_chunk(&mut data, &[0; 600], 1024).unwrap();
+        assert_eq!(push_chunk(&mut data, &[0; 425], 1024), Err(Error::Limit));
+        push_chunk(&mut data, &[0; 424], 1024).unwrap();
+        assert_eq!(data.len(), 1024);
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gzip.write_all(&vec![b'z'; 5000]).unwrap();
+        let packed = gzip.finish().unwrap();
+        assert_eq!(decode(packed.clone(), "gzip", 4999), Err(Error::Limit));
+        assert_eq!(decode(packed.clone(), "gzip", 5000).unwrap().len(), 5000);
+        let mut broken = packed;
+        *broken.last_mut().unwrap() ^= 0xff;
+        assert_eq!(decode(broken, "gzip", 5000), Err(Error::Network));
+        assert_eq!(decode(vec![b'x'], "br", 5000), Err(Error::Network));
+    }
+
+    #[test]
+    fn subtitle_requests_leave_without_cookies_and_ask_identity_encoding() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = tempfile::tempdir().unwrap();
+        let session = Sessions::new(dir.path())
+            .partition("_subtitle_a", Purpose::Subtitle)
+            .unwrap();
+        let transport = Transport::new(None, Transport::public_roots()).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (response, wire) = runtime.block_on(async {
+            // 连接池里先放一条内存连接：请求头由真实的传输路径写出，读到的就是发往线上的字节。
+            let (client, server) = tokio::io::duplex(4096);
+            let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(client))
+                .await
+                .unwrap();
+            let task = Arc::new(ConnectionTask(tokio::spawn(async move {
+                let _ = connection.await;
+            })));
+            transport.pool.lock().unwrap().checkin_h1(
+                PoolKey {
+                    proxy: None,
+                    runtime: tokio::runtime::Handle::current().id(),
+                    partition: session.id,
+                    scheme: "https".to_owned(),
+                    host: "cdn.example.org".to_owned(),
+                    port: 443,
+                    pinned: None,
+                    fallback: false,
+                },
+                H1Entry {
+                    sender,
+                    task,
+                    idle_since: Instant::now(),
+                    epoch: CancellationToken::new(),
+                },
+            );
+            let wire = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let recorded = wire.clone();
+            tokio::spawn(async move {
+                let mut server = server;
+                let mut head = Vec::new();
+                let mut chunk = [0; 1024];
+                while !head.ends_with(b"\r\n\r\n") {
+                    let n = server.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    head.extend_from_slice(&chunk[..n]);
+                }
+                *recorded.lock().unwrap() = head;
+                server
+                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
+                    .await
+                    .ok();
+                // 保持对端打开直到客户端释放连接，期间不会再有请求。
+                let mut rest = Vec::new();
+                let _ = server.read_to_end(&mut rest).await;
+            });
+            let mut headers = HeaderMap::new();
+            headers.insert(header::COOKIE, header::HeaderValue::from_static("sid=demo"));
+            headers.insert(
+                header::AUTHORIZATION,
+                header::HeaderValue::from_static("Basic demo"),
+            );
+            headers.insert(
+                header::ACCEPT_ENCODING,
+                header::HeaderValue::from_static("gzip"),
+            );
+            let request = Request {
+                url: Url::parse("https://cdn.example.org/x.srt").unwrap(),
+                method: Method::GET,
+                headers,
+                body: None,
+                connect_address: None,
+                follow_redirects: false,
+            };
+            let response = transport
+                .execute(
+                    &session,
+                    &[String::from("cdn.example.org")],
+                    request,
+                    1024,
+                    Duration::from_secs(5),
+                    &CancellationToken::new(),
+                )
+                .await;
+            (response, wire)
+        });
+        let response = response.expect("subtitle response");
+        assert_eq!(response.status, StatusCode::OK);
+        assert_eq!(response.body, "ok");
+        let wire = String::from_utf8(wire.lock().unwrap().clone()).unwrap();
+        assert!(wire.starts_with("GET /x.srt HTTP/1.1\r\n"), "{wire:?}");
+        let mut sent = HashMap::new();
+        for line in wire
+            .split("\r\n")
+            .skip(1)
+            .take_while(|line| !line.is_empty())
+        {
+            let (name, value) = line.split_once(':').expect("header line");
+            sent.insert(name.to_ascii_lowercase(), value.trim().to_owned());
+        }
+        assert_eq!(
+            sent.get("host").map(String::as_str),
+            Some("cdn.example.org")
+        );
+        assert_eq!(
+            sent.get("accept-encoding").map(String::as_str),
+            Some("identity")
+        );
+        assert_eq!(
+            sent.get("user-agent").map(String::as_str),
+            Some(DEFAULT_USER_AGENT)
+        );
+        // 字幕用途线上没有 Cookie：脚本塞进来的凭据与压缩要求都不会离开设备。
+        for name in ["cookie", "authorization"] {
+            assert!(!sent.contains_key(name), "{name} on the wire");
+        }
+    }
+
+    #[test]
+    fn subtitle_transport_blocks_internal_targets_before_connecting() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = Sessions::new(dir.path());
+        let session = sessions
+            .partition("_subtitle_a", Purpose::Subtitle)
+            .unwrap();
+        let transport = Transport::new(None, Transport::public_roots()).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let domains = [String::from("localhost")];
+        let url = Url::parse("https://localhost/").unwrap();
+        // 授权层照常放行精确列入的域名，只有地址层能拒绝它。
+        assert!(authorize(&url, &domains).is_ok());
+        assert!(crate::policy::subtitle_target(&url, &domains));
+        let request = Request {
+            url,
+            method: Method::GET,
+            headers: HeaderMap::new(),
+            body: None,
+            connect_address: None,
+            follow_redirects: false,
+        };
+        // 连接层在解析、建连之前拒绝内部主机名，全程不产生网络请求。
+        let blocked = runtime.block_on(transport.execute(
+            &session,
+            &domains,
+            request,
+            1024,
+            Duration::from_secs(5),
+            &CancellationToken::new(),
+        ));
+        assert_eq!(blocked.err(), Some(Error::Blocked));
     }
 }

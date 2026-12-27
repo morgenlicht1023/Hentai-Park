@@ -1,0 +1,35 @@
+[
+  {
+    "providerId": "subtitlecat",
+    "name": "字幕猫",
+    "version": "0.1.2",
+    "apiVersion": 2,
+    "file": "subtitlecat.js",
+    "status": "verified",
+    "searchHosts": ["www.subtitlecat.com"],
+    "downloadHosts": ["www.subtitlecat.com"],
+    "actions": ["load"]
+  },
+  {
+    "providerId": "xunlei",
+    "name": "迅雷",
+    "version": "0.1.2",
+    "apiVersion": 2,
+    "file": "xunlei.js",
+    "status": "verified",
+    "searchHosts": ["api-shoulei-ssl.xunlei.com"],
+    "downloadHosts": ["subtitle.v.geilijiasu.com"],
+    "actions": ["load"]
+  },
+  {
+    "providerId": "avsub",
+    "name": "AVSub",
+    "version": "0.1.0",
+    "apiVersion": 2,
+    "file": "avsub.js",
+    "status": "search-only",
+    "searchHosts": ["www.avsubtitles.com"],
+    "downloadHosts": [],
+    "actions": ["openPage"]
+  }
+]

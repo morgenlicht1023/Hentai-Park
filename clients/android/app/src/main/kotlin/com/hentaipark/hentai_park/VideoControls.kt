@@ -31,12 +31,12 @@ import androidx.media3.common.C
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueGroup
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsManifest
 import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.DefaultTimeBar
 import androidx.media3.ui.PlayerView
 
@@ -97,6 +97,10 @@ internal class VideoControls(
     initialColors: VideoMenuColors,
     private val live: Boolean = false,
     private val pageHorizontally: Boolean = false,
+    /** 打开字幕面板（普通视频页）；直播与音声不传，沿用内置字幕开关。 */
+    private val openVideoSubtitles: (() -> Unit)? = null,
+    /** 当前是否有字幕在显示（外部或内置）；有面板时决定字幕键的高亮。 */
+    var subtitlesOn: (() -> Boolean)? = null,
 ) {
     private var colors: VideoMenuColors = initialColors
     var onFullscreen: ((Boolean) -> Unit)? = null
@@ -175,6 +179,7 @@ internal class VideoControls(
         override fun onIsPlayingChanged(isPlaying: Boolean) = updatePlayUi()
         override fun onPlaybackStateChanged(playbackState: Int) = updatePlayUi()
         override fun onTracksChanged(tracks: Tracks) = updateChips()
+        override fun onTrackSelectionParametersChanged(parameters: TrackSelectionParameters) = applyBuiltinVisibility()
         override fun onCues(cueGroup: CueGroup) {
             if (!sawInbandCue && cueGroup.cues.any { it.text?.isNotEmpty() == true }) {
                 sawInbandCue = true
@@ -191,9 +196,8 @@ internal class VideoControls(
         view.controls = this
         view.player = player
         view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-        view.subtitleView?.setStyle(CaptionStyleCompat(
-            Color.WHITE, Color.TRANSPARENT, Color.TRANSPARENT, CaptionStyleCompat.EDGE_TYPE_OUTLINE, Color.BLACK, null
-        ))
+        view.subtitleView?.setStyle(BUILTIN_CAPTION_STYLE)
+        applyBuiltinVisibility()
         view.findViewById<DefaultTimeBar>(R.id.exo_progress)?.apply {
             setPlayedColor(colors.accent)
             setScrubberColor(colors.accent)
@@ -340,7 +344,10 @@ internal class VideoControls(
         view.findViewById<TextView>(R.id.video_captions)?.apply {
             text = tr(if (live) "弹幕" else "字幕")
             setOnClickListener {
-                if (live) danmakuToggle?.invoke() else toggleCaptions()
+                val openSubtitles = openVideoSubtitles
+                if (live) danmakuToggle?.invoke()
+                else if (openSubtitles != null) openSubtitles()
+                else toggleCaptions()
             }
         }
         view.findViewById<TextView>(R.id.video_speed)?.apply {
@@ -408,14 +415,18 @@ internal class VideoControls(
         val narrowFullscreen = fullscreen && isWindowPortrait()
         val wanted = linkedMapOf(
             R.id.video_speed to (!live && fullscreen && !narrowFullscreen),
-            R.id.video_captions to ((if (live) danmakuAvailable else captionsAvailable()) && !narrowFullscreen),
+            R.id.video_captions to ((if (live) danmakuAvailable else canOpenSubtitles()) && !narrowFullscreen),
             R.id.video_episodes to (!live && episodes.size > 1 && !narrowFullscreen),
             R.id.video_quality to (qualities.size > 1 && !narrowFullscreen),
         )
         view.findViewById<TextView>(R.id.video_quality)?.text = qualities.getOrNull(qualityIndex) ?: tr("清晰度")
         view.findViewById<TextView>(R.id.video_captions)?.apply {
             text = tr(if (live) "弹幕" else "字幕")
-            isActivated = if (live) danmakuOn else captionsOn()
+            isActivated = when {
+                live -> danmakuOn
+                openVideoSubtitles != null -> subtitlesOn?.invoke() == true
+                else -> captionsOn()
+            }
         }
         val row = view.findViewById<LinearLayout>(R.id.video_button_row) ?: return
         val available = row.width - row.paddingLeft - row.paddingRight
@@ -668,7 +679,8 @@ internal class VideoControls(
             quality = qualities.getOrNull(qualityIndex),
             onQuality = if (qualityCollapsed) ({ view.post { showQualityPicker(anchor) } }) else null,
             captionsAvailable = captionsAvailable(),
-            captionsOn = captionsOn(),
+            captionsOn = if (openVideoSubtitles != null) subtitlesOn?.invoke() == true else captionsOn(),
+            onVideoSubtitles = openVideoSubtitles,
             onCaptions = { toggleCaptions() },
             onEpisodes = if (episodesCollapsed) ({
                 val sheet = onOpenEpisodesSheet
@@ -699,7 +711,25 @@ internal class VideoControls(
         return real || (groups.isNotEmpty() && sawInbandCue)
     }
 
+    /** 字幕键可点的条件：有字幕面板，或存在内置字幕。 */
+    private fun canOpenSubtitles(): Boolean = openVideoSubtitles != null || captionsAvailable()
+
+    /** 外部字幕退出后把播放器当前的字幕重新写回默认层：禁用文字轨期间到达的空结果会清掉它。 */
+    fun refreshBuiltinCues() {
+        val merged = CueMerger.merge(player.currentCues.cues)
+        view.post { if (!released) view.subtitleView?.setCues(merged) }
+    }
+
+    /** 字幕来源变化后刷新字幕键的高亮。 */
+    fun subtitlesChanged() = updateChips()
+
     private fun captionsOn(): Boolean = !player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+
+    /** 内置轨显隐只作用于默认字幕层：禁用文字轨时连同默认层一起隐藏，外部字幕层不受影响。 */
+    private fun applyBuiltinVisibility() {
+        val off = player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+        view.subtitleView?.visibility = if (off) View.GONE else View.VISIBLE
+    }
 
     private fun isRealSubtitle(mime: String?) = when (mime) {
         MimeTypes.TEXT_VTT, MimeTypes.APPLICATION_SUBRIP, MimeTypes.TEXT_SSA, MimeTypes.APPLICATION_TTML -> true

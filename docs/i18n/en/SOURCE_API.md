@@ -584,7 +584,8 @@ Throw with `throw Park.error(code, message, extra)`; the app reacts to the code:
 | `CLOUDFLARE` | "Verify": opens the built-in browser |
 | `CONFIRM_REQUIRED` | "Confirm": waits for the user to complete the declared access confirmation (`extra.url` points to it) |
 | `LOGIN_REQUIRED` | "Sign in": opens the account section of the site settings |
-| `NOT_FOUND` | shows "Content not found" |
+| `NOT_FOUND` | shows "Content not found"; thrown by a subtitle source's `search`, it means no match and is treated as an empty list |
+| `RATE_LIMITED` | recognized for subtitle sources only: shows that the source is rate limiting, with its status code, to retry later |
 | `BLOCKED` | shows "Access restricted" (IP ban, quota exhausted…); images aren't retried |
 | `NETWORK` | shows "Couldn't connect" with the reason and "Retry" |
 | `HTTP` / `PARSE` / `UNSUPPORTED` / `CONFIG` | shows the plugin's message and "Retry" |
@@ -786,3 +787,105 @@ Read form actions, hidden fields, pagination and redirects from the site without
 A tavern source declares `type: 'tavern', category: 'tavern'` and returns list items with `mediaKind: 'tavern'` and `tavernKind: 'character' | 'lorebook'`. Implementing `tavernAsset(id)` exports that capability. Return a complete JSON object as `{kind, format: 'json', data}`, or a PNG containing standard card metadata as `{kind: 'character', format: 'png', url}`. The URL and every redirect must use credential-free public HTTPS within declared domains; the limit is 12 MiB. Do not return a cover-only image or execute external scripts.
 
 Clients using the shared Rust service and the Web server also accept character cards as `{kind: 'character', format: 'charx', url}`. They read the root `card.json` and save it as a JSON character card. The archive is streamed to a temporary file with a 192 MiB limit. The extracted card is limited to 12 MiB.
+
+## Video subtitle sources
+
+The video player's online subtitles use their own source list, [`assets/sources/subtitles/index.json`](../../../assets/sources/subtitles/index.json). It is not registered in `assets/sources/index.json`, so subtitle sources never appear in the site list, on the home page, in work search, favorites or progress. Subtitle sources ship with the app and are registered from the list at build time; they are not installed or updated from a repository.
+
+### Enabling and disabling
+
+- The toggling behaviour in this section applies to versions that ship the subtitle search panel: AVSub is off by default and opens subtitle details in a browser. Xunlei and Subtitle Cat are on by default. The user toggles them one by one under "Manage sources" in the subtitle menu; the preference is stored in the current data partition and is separate from the sources picked for a single search.
+- A disabled source is no longer queried. Its in-flight searches and downloads are cancelled and its candidates become invalid; after it is enabled again, the user searches again.
+- With every source disabled, online search is unavailable and only "Manage sources" and local import remain. The subtitle already applied and local imports are not affected by source toggles.
+
+### Manifest fields
+
+`index.json` is an array; each entry describes one script in the same directory. Each entry is validated at build time, and any violation fails the build.
+
+```json
+[
+  {
+    "providerId": "xunlei",
+    "name": "迅雷",
+    "version": "0.1.2",
+    "apiVersion": 2,
+    "file": "xunlei.js",
+    "status": "verified",
+    "searchHosts": ["api-shoulei-ssl.xunlei.com"],
+    "downloadHosts": ["subtitle.v.geilijiasu.com"],
+    "actions": ["load"]
+  }
+]
+```
+
+| Field | Rule |
+| --- | --- |
+| `providerId` | Stable identifier, equal to the script's `key`; `[A-Za-z0-9_-]`, 1–100 characters, not `_app`, unique within the list |
+| `name` | Display name, non-empty |
+| `version` | Exactly the script's `version` |
+| `apiVersion` | Always `2` |
+| `file` | Script file name inside this directory; must not start with `.` or contain `/`, `\` or `:` |
+| `status` | `verified` means the search and download hosts are both confirmed; `search-only` means only the search host is confirmed and direct loading is unavailable |
+| `searchHosts` | Non-empty array. Hosts `search` may access: exact lowercase entries made of ASCII letters, digits, `.` and `-`, with no scheme, path, port or trailing dot; no duplicates |
+| `downloadHosts` | Hosts allowed as download addresses, same rules as `searchHosts`. Must be non-empty for `verified` sources and an empty array for `search-only` sources |
+| `actions` | Non-empty array of `load` (download, then load) or `openPage` (open a web page); no duplicates. `load` requires a non-empty `downloadHosts` |
+
+### Script capabilities
+
+A subtitle script registers with `Park.register` exactly like a site script. `type` is always `subtitle`, `key` and `version` must match the manifest, and `domains` lists the search hosts. The runtime checks the manifest against the script again when it opens the source and treats any mismatch as incompatible.
+
+```js
+async search({ keyword }) {}  // required: returns {items, partial}
+download(candidateId) {}      // only with load: returns {url, formatHint}
+```
+
+- `search({ keyword })`: `keyword` is the search term with surrounding whitespace removed. It is sent only after the user confirms the search and carries no video-site cookies, playback addresses or page addresses. `items` is the candidate array, empty when nothing matches; `partial: true` marks an incomplete result. Verification pages, rate limits and malformed responses must throw, not return an empty list.
+- Error semantics: throw `RATE_LIMITED` for rate limits and `CONFIRM_REQUIRED` or `CLOUDFLARE` when human verification is needed; the host maps them to rate-limited and verification-required. When nothing matches, returning an empty array and throwing `NOT_FOUND` are equivalent.
+- A candidate is `{candidateId, name, language?, formatHint?, edition?, action}`. `candidateId` is non-empty and unique within the current query; it is only an index into the script's descriptor table and is valid only within the same batch of results returned by one search: after a new search an old `candidateId` may point at a different entry, and the caller may only use candidates from the most recent search; `name` is non-empty; `action` must be one of the manifest's `actions`, and the host rejects undeclared actions.
+- A candidate with `action` set to `openPage` must carry a non-empty `page` (the address of the web page holding the subtitle: HTTPS on port 443, no credentials, host exactly equal to one of the manifest's `searchHosts`). If `page` is missing or empty the whole search is treated as a parse failure; a candidate whose address breaks the rule is dropped and the result is marked partial. Other actions don't read `page`.
+- As soon as `search` returns, the host calls `download(candidateId)` for every `load` candidate and gets `{url, formatHint}`; when the user picks a candidate, the host downloads that address directly. `url` must be a credential-free HTTPS address whose host is exactly equal to one of the manifest's `downloadHosts`; otherwise the host refuses the download. The download address stays in host memory and never enters the candidate list.
+
+### Host constraints
+
+- `search` may only access `searchHosts`, and the address resolved by `download` must belong to `downloadHosts`. Every redirect is re-validated and TLS verification is kept.
+- Subtitle requests use a dedicated session partitioned per source, carry no video-site cookies, accounts or custom headers, and never fall back to the browser.
+- Subtitle requests send `Accept-Encoding: identity`. Each subtitle is limited to 4 MiB, counted as uncompressed bytes.
+- Candidates are valid within their own source only. The host never hands out the script's `candidateId` as-is: every search rewrites it into an opaque ID bound to the source and the query batch, and `download` / `page` check that ID against the grant table by session and source — an ID from an earlier batch, another source, a disabled source or a closed session is rejected and the caller is asked to search again.
+- One search shares a 10-second budget that covers the script's `search` and the host calling `download(candidateId)` for every `load` candidate; the host's download of the subtitle file has 20 seconds of its own. The request option `timeout` (non-negative integer, milliseconds) can only shorten the wait: the effective timeout is the smaller of that value and the time left in the current call, and equals the time left when omitted.
+
+### Example: Xunlei
+
+`https://api-shoulei-ssl.xunlei.com/oracle/subtitle?name={term}` returns fuzzy matches as JSON; each `data` row has `url`, `name` and an optional `languages`. The script keeps only rows on the download host over HTTPS whose file name ends in `.ass`, `.ssa`, `.srt` or `.vtt`; rows whose `name` is not a string or whose `languages` is not an array are skipped as well, without failing the whole search, and a `data` that is not an array throws immediately. The search request always uses native mode (`mode: 'native'`) and never falls back to the browser. The host still refuses the download when the host is not in the manifest or the address carries credentials.
+
+```js
+const SEARCH = 'https://api-shoulei-ssl.xunlei.com/oracle/subtitle?name='
+const DOWNLOAD = 'https://subtitle.v.geilijiasu.com/'
+const downloads = new Map()
+const mistyped = (value, check) => value != null && !check(value)
+Park.register({
+  key: 'xunlei', name: '迅雷', version: '0.1.2', apiVersion: 2,
+  type: 'subtitle', homepage: 'https://api-shoulei-ssl.xunlei.com',
+  domains: ['api-shoulei-ssl.xunlei.com'],
+  async search({keyword}) {
+    downloads.clear()
+    const rows = JSON.parse(await this.http.text(SEARCH + encodeURIComponent(keyword), {mode: 'native'})).data
+    if (!Array.isArray(rows)) throw new Error('invalid_response')
+    const items = []
+    for (const row of rows) {
+      if (typeof row?.url !== 'string' || !row.url.startsWith(DOWNLOAD)) continue
+      if (mistyped(row.name, v => typeof v === 'string') || mistyped(row.languages, Array.isArray)) continue
+      const file = row.url.split(/[?#]/)[0].split('/').pop()
+      if (!/\.(vtt|srt|ass|ssa)$/i.test(file)) continue
+      const candidateId = String(items.length)
+      const formatHint = file.split('.').pop().toLowerCase()
+      downloads.set(candidateId, {url: row.url, formatHint})
+      items.push({
+        candidateId, name: row.name || file, action: 'load', formatHint,
+        ...(row.languages?.length ? {language: row.languages.join('/')} : {}),
+      })
+    }
+    return {items, partial: false}
+  },
+  download(candidateId) { return downloads.get(candidateId) },
+})
+```

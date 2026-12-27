@@ -63,6 +63,10 @@ internal fun VideoReader(store: ProgressStore, work: LibraryWork, chapter: Offli
                          select: (String) -> Unit, back: () -> Unit, description: String = "", clipSeed:JSONObject?=null,
                          queue: VideoQueueActions? = null) {
     var display by rememberSaveable(work.source,work.workId) { mutableStateOf(VideoDisplay.Inline) }
+    // 字幕会话提到作品页：同一集切换内联、全屏竖屏和清晰度共用，换集或退出时失效。
+    val subtitleSession = remember(work.source,work.workId,chapter.id) { VideoSubtitleSession() }
+    DisposableEffect(subtitleSession) { onDispose { subtitleSession.invalidate() } }
+    RememberVideoSubtitles(store, prefs, ChapterKey(work.source, work.workId, chapter.id), subtitleSession)
     if (display!=VideoDisplay.Inline && work.contentDomain=="aiDrama" && !work.downloaded && work.chapters.size>1) {
         val seed = clipSeed ?: JSONObject().put("id", work.workId).put("title", work.title)
         val clips=remember(work,seed) { work.chapters.map { MovieClip(work.workId,it.id,it.title,seed) } }
@@ -70,14 +74,15 @@ internal fun VideoReader(store: ProgressStore, work: LibraryWork, chapter: Offli
         VerticalMovies(store,work.source,clips,clips.indexOfFirst { it.episode==chapter.id }.coerceAtLeast(0),true,prefs,{},{
             display=VideoDisplay.Inline
             if(current!=chapter.id) select(current)
-        },focused={ current=it.episode }, scopeTitle = work.title, dramaWork = work)
+        },focused={ current=it.episode }, scopeTitle = work.title, dramaWork = work,
+            subtitleSession = subtitleSession, subtitleEpisode = chapter.id)
         return
     }
     // 倍速跟随作品保留：换集会重建播放器，选好的倍速不应回到 1 倍。
     var speed by rememberSaveable(work.source,work.workId) { mutableFloatStateOf(1f) }
     val barMemory = remember(work.source,work.workId) { SystemBarMemory() }
     key(work.source,work.workId,chapter.id) {
-        ChapterVideo(store,work,chapter,prefs,select,back,description,clipSeed,display,{display=it},queue,speed,{ speed=it },barMemory)
+        ChapterVideo(store,work,chapter,prefs,select,back,description,clipSeed,display,{display=it},queue,speed,{ speed=it },barMemory,subtitleSession)
     }
 }
 
@@ -86,7 +91,7 @@ internal fun VideoReader(store: ProgressStore, work: LibraryWork, chapter: Offli
 private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineChapter,prefs:ReaderPreferences,
                          select:(String)->Unit,back:()->Unit,description:String,detail:JSONObject?,displayMode:VideoDisplay,
                          changeDisplay:(VideoDisplay)->Unit, queue: VideoQueueActions?,
-                         speed: Float, changeSpeed: (Float) -> Unit, barMemory: SystemBarMemory) {
+                         speed: Float, changeSpeed: (Float) -> Unit, barMemory: SystemBarMemory, subtitleSession: VideoSubtitleSession) {
     val context = LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val appLocked = LocalAppLocked.current
@@ -584,6 +589,20 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
             val hostActivity = requireNotNull(activity)
             val keyFocus = remember { androidx.compose.ui.focus.FocusRequester() }
             val keyTarget = remember { java.util.concurrent.atomic.AtomicReference<VideoControls?>() }
+            val subtitleTarget = remember { java.util.concurrent.atomic.AtomicReference<VideoSubtitleView?>() }
+            // 字幕会话由 VideoReader 按集持有：内联、全屏与清晰度切换共用，换集或退出时在那里失效。
+            var subtitlePanelOpen by remember(key) { mutableStateOf(false) }
+            val subtitleContext = remember(key) {
+                VideoSubtitleContext(key, work.workId, subtitleTitle(work.title, work.workId), chapter.title)
+            }
+            SyncVideoSubtitles(
+                player, subtitleSession,
+                view = { subtitleTarget.get() },
+                onApplied = { keyTarget.get()?.let { it.refreshBuiltinCues(); it.subtitlesChanged() } },
+            )
+            if (subtitlePanelOpen) {
+                VideoSubtitlePanel(subtitleContext, subtitleSession, player) { subtitlePanelOpen = false }
+            }
             LaunchedEffect(Unit) { runCatching { keyFocus.requestFocus() } }
             BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
                 val stageHeight = minOf(maxWidth * 9 / 16, maxHeight * 0.60f)
@@ -602,6 +621,7 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
                                 { prefs.videoLongPressSpeed.toFloat() },
                                 { prefs.videoDoubleTapSeekSeconds * 1000L },
                                 menuColors,
+                                openVideoSubtitles = { subtitlePanelOpen = true },
                             ).apply {
                                 onFullscreen = { expanded ->
                                     val size = player.videoSize
@@ -626,6 +646,10 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
                                 this.mute = ::mute
                                 setOffline(work.downloaded)
                                 keyTarget.set(this)
+                                subtitleTarget.set(VideoSubtitleView(this.view, player))
+                                // 画面控件重建后字幕层是新的空白层：这一帧布局完就重放当前字幕，不等下一次切换来源。
+                                this.view.post { subtitleSession.onChange() }
+                                subtitlesOn = { subtitleSession.mode != Mode.OFF }
                             }.view.apply { onTouchDown = { runCatching { keyFocus.requestFocus() } } }
                         }, update = { view ->
                             view.controls?.apply {
@@ -643,6 +667,8 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
                                 setFullscreen(fullscreen)
                             }
                         }, onRelease = {
+                            subtitleTarget.get()?.release()
+                            subtitleTarget.set(null)
                             keyTarget.set(null)
                             it.onTouchDown = null
                             it.controls?.release()

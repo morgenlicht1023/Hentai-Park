@@ -88,6 +88,8 @@ internal class VideoMenu(
         val onRecord: (() -> Unit)? = null,
         val infoRows: List<Pair<String, String>>,
         val onDismiss: () -> Unit,
+        /** 打开字幕面板；为空时沿用内置字幕开关行。 */
+        val onVideoSubtitles: (() -> Unit)? = null,
     )
 
     private class Palette(
@@ -208,8 +210,14 @@ internal class VideoMenu(
         actions.onQuality?.let { cb ->
             rows.add(linkRow(pal, R.drawable.video_quality, tr("清晰度"), actions.quality) { done(); cb() })
         }
-        if (actions.showCaptions) rows.add(toggleRow(pal, R.drawable.video_captions, tr("字幕"), actions.captionsAvailable,
-            actions.captionsOn, tr("这个视频没有字幕"), actions.onCaptions))
+        // 菜单只列底栏没显示的项：字幕键收起时才进菜单，直播的弹幕开关另有一行。
+        if (actions.showCaptions) {
+            val openSubtitles = actions.onVideoSubtitles
+            if (openSubtitles != null) {
+                rows.add(linkRow(pal, R.drawable.video_captions, tr("字幕"), null) { done(); openSubtitles() })
+            } else rows.add(toggleRow(pal, R.drawable.video_captions, tr("字幕"), actions.captionsAvailable,
+                actions.captionsOn, tr("这个视频没有字幕"), actions.onCaptions))
+        }
         actions.onEpisodes?.let { cb ->
             rows.add(linkRow(pal, R.drawable.video_episodes, tr("选集"), null) { done(); cb() })
         }

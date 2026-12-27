@@ -804,6 +804,9 @@ pub(super) fn source_failure_code(error: &SourceFailure) -> &'static str {
         SourceFailure::Limit => "LIMIT",
         SourceFailure::AccessDenied => "ACCESS_DENIED",
         SourceFailure::NotFound => "NOT_FOUND",
+        SourceFailure::Archive => "ARCHIVE",
+        SourceFailure::Encoding => "ENCODING",
+        SourceFailure::NoTimeline => "NO_TIMELINE",
     }
 }
 

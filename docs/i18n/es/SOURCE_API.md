@@ -584,7 +584,8 @@ Lanza con `throw Park.error(code, message, extra)`; la app reacciona según el c
 | `CLOUDFLARE` | «Verificar»: abre el navegador integrado |
 | `CONFIRM_REQUIRED` | «Confirmar»: espera a que el usuario complete la confirmación de acceso declarada (`extra.url` apunta a ella) |
 | `LOGIN_REQUIRED` | «Iniciar sesión»: abre la sección de cuenta de los ajustes del sitio |
-| `NOT_FOUND` | muestra «Contenido no encontrado» |
+| `NOT_FOUND` | muestra «Contenido no encontrado»; cuando lo lanza el `search` de una fuente de subtítulos, significa que no hay coincidencias y se trata como una lista vacía |
+| `RATE_LIMITED` | solo se reconoce en fuentes de subtítulos: muestra que la fuente está limitando las peticiones, con su código de estado, para reintentar más tarde |
 | `BLOCKED` | muestra «Acceso restringido» (IP bloqueada, cuota agotada…); las imágenes no se reintentan |
 | `NETWORK` | muestra «No se pudo conectar» con el motivo y «Reintentar» |
 | `HTTP` / `PARSE` / `UNSUPPORTED` / `CONFIG` | muestra el mensaje del plugin y «Reintentar» |
@@ -786,3 +787,105 @@ Lee acciones de formularios, campos ocultos, paginación y redirecciones del sit
 Una fuente de taberna declara `type: 'tavern', category: 'tavern'` y usa `mediaKind: 'tavern'` y `tavernKind: 'character' | 'lorebook'` en sus elementos. `tavernAsset(id)` publica esa capacidad: devuelve el JSON completo como `{kind, format: 'json', data}`, o un PNG con metadatos de tarjeta como `{kind: 'character', format: 'png', url}`. La URL y cada redirección deben usar HTTPS público sin credenciales dentro de los dominios declarados; límite: 12 MiB. No devuelvas una imagen que solo sea portada ni ejecutes scripts externos.
 
 Los clientes que usan el servicio compartido de Rust y el servidor web también aceptan `{kind: 'character', format: 'charx', url}`. Guardan el archivo `card.json` de la raíz como ficha JSON. El archivo comprimido se guarda en un archivo temporal de hasta 192 MiB. La ficha extraída tiene un límite de 12 MiB.
+
+## Fuentes de subtítulos de vídeo
+
+Los subtítulos en línea del reproductor de vídeo usan su propia lista de fuentes, [`assets/sources/subtitles/index.json`](../../../assets/sources/subtitles/index.json). No se registran en `assets/sources/index.json`, así que las fuentes de subtítulos no aparecen en la lista de sitios, la página de inicio, la búsqueda de obras, los favoritos ni el progreso. Las fuentes de subtítulos se distribuyen con la app y se registran desde la lista al compilar; no se instalan ni se actualizan desde un repositorio.
+
+### Activar y desactivar
+
+- El comportamiento de activación y desactivación de esta sección se aplica a las versiones que incluyen el panel de búsqueda de subtítulos: AVSub está desactivado por defecto y solo abre la página de detalles. Xunlei y Subtitle Cat están activados por defecto. El usuario las activa o desactiva una a una en «Administrar fuentes» dentro del menú de subtítulos; la preferencia se guarda en la partición de datos actual y es independiente de las fuentes elegidas para una búsqueda concreta.
+- Al desactivar una fuente deja de consultarse, sus búsquedas y descargas en curso se cancelan y sus candidatos dejan de ser válidos. Tras activarla de nuevo, el usuario tiene que buscar otra vez.
+- Con todas las fuentes desactivadas, la búsqueda en línea no está disponible y solo quedan «Administrar fuentes» y la importación local. El subtítulo en uso y las importaciones locales no se ven afectados por activar o desactivar fuentes.
+
+### Campos de la lista
+
+`index.json` es un array; cada elemento describe un script del mismo directorio. Cada elemento se valida al compilar, y cualquier incumplimiento hace fallar la compilación.
+
+```json
+[
+  {
+    "providerId": "xunlei",
+    "name": "迅雷",
+    "version": "0.1.2",
+    "apiVersion": 2,
+    "file": "xunlei.js",
+    "status": "verified",
+    "searchHosts": ["api-shoulei-ssl.xunlei.com"],
+    "downloadHosts": ["subtitle.v.geilijiasu.com"],
+    "actions": ["load"]
+  }
+]
+```
+
+| Campo | Regla |
+| --- | --- |
+| `providerId` | Identificador estable, igual a la `key` del script; `[A-Za-z0-9_-]`, 1–100 caracteres, no `_app`, sin duplicados en la lista |
+| `name` | Nombre para mostrar, no vacío |
+| `version` | Exactamente la `version` del script |
+| `apiVersion` | Siempre `2` |
+| `file` | Nombre del script en este directorio; no puede empezar por `.` ni contener `/`, `\` o `:` |
+| `status` | `verified` significa que los hosts de búsqueda y de descarga están confirmados; `search-only` significa que solo se confirmó el host de búsqueda y la carga directa no está disponible |
+| `searchHosts` | Array no vacío. Hosts a los que `search` puede acceder: entradas exactas en minúsculas con letras ASCII, dígitos, `.` y `-`, sin esquema, ruta, puerto ni punto final; sin duplicados |
+| `downloadHosts` | Hosts permitidos como direcciones de descarga, con las mismas reglas que `searchHosts`. Debe ser no vacío en fuentes `verified` y un array vacío en fuentes `search-only` |
+| `actions` | Array no vacío con `load` (descargar y cargar) o `openPage` (abrir una página web); sin duplicados. `load` requiere un `downloadHosts` no vacío |
+
+### Capacidades del script
+
+Un script de subtítulos se registra con `Park.register` igual que un script de sitio. `type` es siempre `subtitle`, `key` y `version` deben coincidir con la lista, y `domains` enumera los hosts de búsqueda. El entorno vuelve a comprobar la lista contra el script al abrir la fuente y trata cualquier discrepancia como incompatibilidad.
+
+```js
+async search({ keyword }) {}  // obligatorio: devuelve {items, partial}
+download(candidateId) {}      // solo hace falta con load: devuelve {url, formatHint}
+```
+
+- `search({ keyword })`: `keyword` es el término de búsqueda sin espacios al inicio ni al final; solo se envía cuando el usuario confirma la búsqueda y no lleva cookies del sitio de vídeo, direcciones de reproducción ni direcciones de página. `items` es el array de candidatos, vacío cuando no hay coincidencias; `partial` con `true` indica un resultado incompleto. Las páginas de verificación, los límites de peticiones y las respuestas mal formadas deben lanzar un error, no devolver una lista vacía.
+- Semántica de errores: lanza `RATE_LIMITED` para los límites de peticiones y `CONFIRM_REQUIRED` o `CLOUDFLARE` cuando hace falta verificación humana; el entorno los clasifica como límite de peticiones y verificación necesaria. Cuando no hay coincidencias, devolver un array vacío y lanzar `NOT_FOUND` son equivalentes.
+- Un candidato es `{candidateId, name, language?, formatHint?, edition?, action}`. `candidateId` no está vacío y es único dentro de la consulta actual; solo es un índice de la tabla de descriptores del script y vale únicamente dentro del mismo lote de resultados que devuelve una búsqueda: tras una nueva búsqueda, un `candidateId` antiguo puede apuntar a otra entrada, y quien llama solo puede usar candidatos de la búsqueda más reciente; `name` no está vacío; `action` debe ser una de las `actions` de la lista, y el entorno rechaza las operaciones no declaradas.
+- Un candidato con `action` establecido en `openPage` debe llevar un `page` no vacío (la dirección de la página web que contiene el subtítulo: HTTPS en el puerto 443, sin credenciales y con el host exactamente igual a una entrada de `searchHosts` de la lista). Si `page` falta o está vacío, toda la búsqueda se trata como un fallo de análisis; un candidato cuya dirección incumple la regla se descarta y el resultado se marca como parcial. Las demás operaciones no leen `page`.
+- En cuanto `search` devuelve, el entorno llama a `download(candidateId)` para cada candidato `load` y obtiene `{url, formatHint}`; cuando el usuario elige un candidato, el entorno descarga directamente esa dirección. `url` debe ser una dirección HTTPS sin credenciales cuyo host coincida exactamente con una entrada de `downloadHosts` de la lista; de lo contrario, el entorno rechaza la descarga. La dirección de descarga se queda en la memoria del entorno y nunca entra en la lista de candidatos.
+
+### Reglas del entorno
+
+- `search` solo puede acceder a `searchHosts`, y la dirección resuelta por `download` debe pertenecer a `downloadHosts`. Cada redirección se vuelve a comprobar y se mantiene la validación TLS.
+- Las peticiones de subtítulos usan una sesión separada por fuente, no llevan cookies, cuentas ni cabeceras personalizadas del sitio de vídeo y nunca recurren a una petición de navegador.
+- Las peticiones de subtítulos envían `Accept-Encoding: identity`. Cada subtítulo está limitado a 4 MiB, contados como bytes sin comprimir.
+- Los candidatos solo son válidos dentro de su propia fuente. El entorno no entrega el `candidateId` del script tal cual: en cada búsqueda lo reescribe como un identificador opaco ligado a la fuente y al lote de la consulta, y en `download` / `page` lo coteja con la tabla de autorizaciones por sesión y fuente; un ID de un lote anterior, de otra fuente, de una fuente desactivada o de una sesión cerrada se rechaza y se pide buscar de nuevo.
+- Una búsqueda comparte un presupuesto de 10 segundos que cubre el `search` del script y la llamada del entorno a `download(candidateId)` para cada candidato `load`; la descarga del archivo de subtítulos por parte del entorno dispone de otros 20 segundos. La opción de petición `timeout` (entero no negativo, en milisegundos) solo puede acortar la espera: el tiempo límite efectivo es el menor entre ese valor y el tiempo restante de la llamada actual, y equivale al tiempo restante si se omite.
+
+### Ejemplo: Xunlei
+
+`https://api-shoulei-ssl.xunlei.com/oracle/subtitle?name={término}` devuelve coincidencias aproximadas en JSON; cada fila de `data` tiene `url`, `name` y un `languages` opcional. El script solo conserva las filas del host de descarga por HTTPS cuyo nombre de archivo termina en `.ass`, `.ssa`, `.srt` o `.vtt`; las filas con un `name` que no es cadena o un `languages` que no es array también se descartan sin que falle toda la búsqueda, y un `data` que no sea array lanza un error directamente. La petición de búsqueda usa siempre el modo nativo (`mode: 'native'`) y nunca recurre al navegador. El entorno sigue rechazando la descarga si el host no está en la lista o si la dirección lleva credenciales.
+
+```js
+const SEARCH = 'https://api-shoulei-ssl.xunlei.com/oracle/subtitle?name='
+const DOWNLOAD = 'https://subtitle.v.geilijiasu.com/'
+const downloads = new Map()
+const mistyped = (value, check) => value != null && !check(value)
+Park.register({
+  key: 'xunlei', name: '迅雷', version: '0.1.2', apiVersion: 2,
+  type: 'subtitle', homepage: 'https://api-shoulei-ssl.xunlei.com',
+  domains: ['api-shoulei-ssl.xunlei.com'],
+  async search({keyword}) {
+    downloads.clear()
+    const rows = JSON.parse(await this.http.text(SEARCH + encodeURIComponent(keyword), {mode: 'native'})).data
+    if (!Array.isArray(rows)) throw new Error('invalid_response')
+    const items = []
+    for (const row of rows) {
+      if (typeof row?.url !== 'string' || !row.url.startsWith(DOWNLOAD)) continue
+      if (mistyped(row.name, v => typeof v === 'string') || mistyped(row.languages, Array.isArray)) continue
+      const file = row.url.split(/[?#]/)[0].split('/').pop()
+      if (!/\.(vtt|srt|ass|ssa)$/i.test(file)) continue
+      const candidateId = String(items.length)
+      const formatHint = file.split('.').pop().toLowerCase()
+      downloads.set(candidateId, {url: row.url, formatHint})
+      items.push({
+        candidateId, name: row.name || file, action: 'load', formatHint,
+        ...(row.languages?.length ? {language: row.languages.join('/')} : {}),
+      })
+    }
+    return {items, partial: false}
+  },
+  download(candidateId) { return downloads.get(candidateId) },
+})
+```

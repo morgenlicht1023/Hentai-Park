@@ -7,13 +7,15 @@ use std::{collections::HashMap, fs, io, path::Path};
 pub struct StorageUsage {
     pub home_cache: u64,
     pub media_cache: u64,
+    /// 本分区 `video-subtitles` 目录的字节数，独立于图片缓存。
+    pub video_subtitles: u64,
     pub database: u64,
     pub backups: u64,
     pub downloads: HashMap<String, u64>,
     pub unavailable: u32,
 }
 
-fn file_bytes(root: &Path) -> Result<u64, StorageError> {
+pub(crate) fn file_bytes(root: &Path) -> Result<u64, StorageError> {
     let mut pending = vec![root.to_path_buf()];
     let mut bytes = 0u64;
     while let Some(path) = pending.pop() {
@@ -58,6 +60,7 @@ impl ProgressStore {
                 .map_err(|_| StorageError::IoFailure)?,
             media_cache: park_media::image_disk::cache_bytes(cache, false, false)
                 .map_err(|_| StorageError::IoFailure)?,
+            video_subtitles: file_bytes(&crate::subtitle_cache::base(&self.root))?,
             database: 0,
             backups: file_bytes(Path::new(&backup_directory))?,
             downloads: HashMap::new(),

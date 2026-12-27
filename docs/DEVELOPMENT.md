@@ -47,7 +47,7 @@ bash tools/package_apple.sh
 | `clients/windows/` | WinUI 3 应用 |
 | `clients/web/` | Web 前端、服务与容器配置 |
 | `native/` | 共享 Rust 核心、网络运行时、存储和平台绑定 |
-| `assets/sources/` | 站点插件，唯一的站点实现；`index.json` 是官方清单 |
+| `assets/sources/` | 站点插件，唯一的站点实现；`index.json` 是官方清单。内置字幕来源在 `subtitles/`（清单 `index.json` 与来源脚本），由 `native/park-runtime/build.rs` 在构建期校验并嵌入原生库，不进入官方清单，也不由 `tools/publish_sources.mjs` 发布 |
 | `assets/runtime/park_runtime.js` | 插件运行时（应用与 Node 共用） |
 | `assets/i18n/` | 八种语言的界面文案，键为简体中文原文 |
 | `tools/` | 检查、发布与构建脚本 |
@@ -140,17 +140,21 @@ Android、Apple 通过共享核心按调用创建和关闭 QuickJS 实例，所�
 
 ## 检查与验证
 
-合入 `main` 的 PR 只能修改已有站点插件。可以更新脚本内容、版本和描述，也可以调整清单顺序。禁止增删、移动或重命名 `assets/sources/` 下的脚本，清单中的插件 `key` 和对应的 `file` 必须保持不变。新增站点请提交「新站点接入请求」Issue。
+合入 `main` 的 PR 只能修改已有站点插件。可以更新脚本内容、版本和描述，也可以调整清单顺序。禁止增删、移动或重命名 `assets/sources/` 下的脚本，清单中的插件 `key` 和对应的 `file` 必须保持不变。新增站点请提交「新站点接入请求」Issue。同目录 `subtitles/` 下的内置字幕来源不是站点插件，不进入官方清单，契约见本节末尾与 SOURCE_API.md 的“视频字幕来源”。
 
 工作流从 `main` 读取检查脚本，将插件检查和提交署名检查一起报告到必过项 `Human attribution policy`。本地可运行 `node tools/check_pr_sources.mjs $(git rev-parse origin/main) $(git rev-parse HEAD)` 检查从共同祖先到当前提交的净变化。
 
-在仓库根目录运行 `.\tools\check.ps1`，检查八语言文案和官方插件清单。各平台编译与实际运行通过自己的入口验收。修改公共契约 `assets/public-contract.json` 后，运行 `pnpm --dir clients/web run contract:generate` 并同步对应平台的生成定义。
+在仓库根目录运行 `.\tools\check.ps1`，检查八语言文案和官方站点清单（`assets/sources/index.json`）；字幕来源清单不在其范围内，由构建期校验，见本节末尾。各平台编译与实际运行通过自己的入口验收。修改公共契约 `assets/public-contract.json` 后，运行 `pnpm --dir clients/web run contract:generate` 并同步对应平台的生成定义。
 
 - 所有测试、复现脚本、夹具和测试产物统一放在仓库根目录的 `test/`，由 `.gitignore` 排除。
 - 公开内容只使用占位符和演示数据，不提交本机配置、签名私钥、真实账号或会话、用户备份、抓包及原始日志。站点会话提取过程与逆向调试记录不作为公开协议文档。反馈使用应用导出的脱敏报告；Git 忽略规则不能替代提交和发布附件检查。若凭据已公开，先撤销或轮换，再清理文件与历史引用。
 - 默认只运行与改动相关的测试。修复要有能复现原问题的针对性验证；记录本次运行的输入、结果及未验证范围。
 - 界面改动按[公共设计验收要求](DESIGN.md#设计验收边界)和目标平台准则，同时记录“正常屏＋正常字体”“窄屏＋大字体”两组视觉结果，注明尺寸、字体缩放、主题和关键状态；缺少任一组时不得声明视觉验收完成。Android 的具体组合见[安卓界面验收](design/ANDROID.md#安卓界面验收)。
 - 离线校验不能代替真实请求。修改插件后用共享运行时（见 SOURCE_API.md 的“在 Node 中试跑”）真实请求首页、分页、搜索、详情、封面解码，以及漫画章节或视频分集/媒体。
+
+字幕来源清单 `assets/sources/subtitles/index.json` 由 `native/park-runtime/build.rs` 在构建 `park-runtime` 时校验，脚本随构建嵌入原生库；`cargo check --locked -p park-runtime` 和任何依赖它的构建都会执行，`check.ps1` 与 `tools/publish_sources.mjs` 都不处理它。构建期拒绝的情况：清单不是 JSON 数组或为空，或某一项不是对象；`providerId`、`name`、`version`、`file`、`status` 不是非空字符串；`providerId` 不合法或在清单内重复；`apiVersion` 不是 `2`；`file` 不是清单所在目录内的脚本文件名，或该文件不存在；脚本的 `key`、`version` 与清单不一致，或没有声明 `type: 'subtitle'`；`searchHosts`、`downloadHosts` 不是数组，含非法或重复的主机，或 `searchHosts` 为空；`status` 与 `downloadHosts` 不对应（`verified` 必须带下载主机，`search-only` 不能带）；`actions` 不是非空数组、含 `load` / `openPage` 以外的操作或重复，或不能直载的来源声明了 `load`。
+
+修改字幕来源脚本时同步修改脚本与清单里的 `version`，两处必须完全一致。改完在仓库根目录运行 `cargo check --locked -p park-runtime` 触发构建期校验；通过后仍按本节要求用真实请求验证搜索与下载。
 
 ## 发布
 

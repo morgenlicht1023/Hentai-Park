@@ -674,7 +674,8 @@ await this.http.request({
 | `CLOUDFLARE` | “去验证”：打开内置浏览器 |
 | `CONFIRM_REQUIRED` | “去确认”：等待用户完成插件声明的访问确认（`extra.url` 指向确认页） |
 | `LOGIN_REQUIRED` | “去登录”：打开站点设置的账号区 |
-| `NOT_FOUND` | 显示“内容不存在” |
+| `NOT_FOUND` | 显示“内容不存在”；字幕来源的 `search` 抛出时表示没有匹配，按空列表处理 |
+| `RATE_LIMITED` | 仅字幕来源识别：显示来源限流与状态码，稍后重试 |
 | `BLOCKED` | 显示“访问受限”（如 IP 被封、配额用尽），图片不再重试 |
 | `NETWORK` | 显示“网络连接失败”与具体原因，附“重试” |
 | `HTTP` / `PARSE` / `UNSUPPORTED` / `CONFIG` | 显示插件给出的消息与“重试” |
@@ -883,3 +884,105 @@ liveChatEvent(state, event) {
 酒馆源声明 `type: 'tavern', category: 'tavern'`，列表作品填写 `mediaKind: 'tavern'` 和 `tavernKind: 'character' | 'lorebook'`。实现 `tavernAsset(id)` 后运行时自动导出同名能力：返回 `{kind, format: 'json', data}`（完整 JSON 对象），或 `{kind: 'character', format: 'png', url}`（含标准卡片元数据的 PNG）。下载地址及每次重定向必须属于声明域的无凭据公网 HTTPS；资源上限 12 MiB。不要返回只有封面的图片或执行外部脚本。
 
 共享 Rust 客户端和 Web 服务端还支持角色卡 `{kind: 'character', format: 'charx', url}`。客户端从包内根目录读取 `card.json`，按 JSON 角色卡保存。客户端将最多 192 MiB 的压缩包写入临时文件。解压后的角色卡上限为 12 MiB。
+
+## 视频字幕来源
+
+视频播放器的在线字幕使用独立的字幕来源清单 [`assets/sources/subtitles/index.json`](../assets/sources/subtitles/index.json)，不登记在 `assets/sources/index.json`，因此不出现在站点列表、首页、作品搜索、收藏和进度里。字幕来源随应用分发，由构建期按清单登记脚本，不从源仓库安装或更新。
+
+### 启停语义
+
+- 本节的启停行为适用于带字幕搜索面板的版本：AVSub 默认关闭，仅打开字幕详情网页。迅雷和字幕猫默认启用。用户在字幕菜单的“管理来源”里逐个启停，停用偏好按当前数据分区保存，与单次搜索选择的来源分开。
+- 停用某个来源后不再查询它，正在进行的查询和下载被取消，该来源的候选随之失效；重新启用后由用户再次搜索。
+- 全部停用时在线搜索不可用，只保留“管理来源”和本地导入。已生效的字幕和本地导入不受来源启停影响。
+
+### 清单字段
+
+`index.json` 是数组，每项对应同目录下的一个脚本。构建期逐项校验，任何一项不满足都使构建失败。
+
+```json
+[
+  {
+    "providerId": "xunlei",
+    "name": "迅雷",
+    "version": "0.1.2",
+    "apiVersion": 2,
+    "file": "xunlei.js",
+    "status": "verified",
+    "searchHosts": ["api-shoulei-ssl.xunlei.com"],
+    "downloadHosts": ["subtitle.v.geilijiasu.com"],
+    "actions": ["load"]
+  }
+]
+```
+
+| 字段 | 约束 |
+| --- | --- |
+| `providerId` | 稳定标识，与脚本的 `key` 相同；`[A-Za-z0-9_-]`，1–100 位，不能是 `_app`，清单内不得重复 |
+| `name` | 非空的显示名称 |
+| `version` | 与脚本的 `version` 完全一致 |
+| `apiVersion` | 固定为 `2` |
+| `file` | 本目录内的脚本文件名，不能以 `.` 开头，也不能含 `/`、`\` 或 `:` |
+| `status` | `verified` 表示搜索与下载主机均已核实；`search-only` 表示只核实了搜索主机，不能直载 |
+| `searchHosts` | 非空数组。`search` 允许访问的主机，逐项精确小写，只含 ASCII 字母、数字、`.` 和 `-`，不带协议、路径、端口和尾点，不得重复 |
+| `downloadHosts` | 允许作为下载地址的主机，规则同 `searchHosts`。`verified` 来源必须非空，`search-only` 来源必须为空数组 |
+| `actions` | 非空数组，取 `load`（下载后加载）或 `openPage`（打开网页），不得重复；含 `load` 时 `downloadHosts` 必须非空 |
+
+### 脚本能力
+
+脚本与站点脚本一样用 `Park.register` 登记，`type` 固定为 `subtitle`，`key` 和 `version` 必须与清单一致，`domains` 列出搜索主机。运行时打开来源时再次核对清单与脚本，不一致按不兼容处理。
+
+```js
+async search({ keyword }) {}  // 必须：返回 {items, partial}
+download(candidateId) {}      // 声明了 load 才需要：返回 {url, formatHint}
+```
+
+- `search({ keyword })`：`keyword` 是去掉首尾空白后的检索词，只在用户确认搜索后发送，不带视频站点的 Cookie、播放地址或页面地址。`items` 是候选数组，无匹配时为空数组；`partial` 为 `true` 表示结果不完整。验证页、限流和结构异常必须抛错，不能当作空列表。
+- 错误语义：限流抛 `RATE_LIMITED`，需要人工验证抛 `CONFIRM_REQUIRED` 或 `CLOUDFLARE`，宿主分别归为限流与需要验证；没有匹配时返回空数组或抛 `NOT_FOUND` 均可，两者等价。
+- 候选为 `{candidateId, name, language?, formatHint?, edition?, action}`。`candidateId` 非空且在本次查询内唯一，只是脚本内的描述符索引，只在同一次搜索返回的同一批结果内有效：换一次搜索后，旧的 `candidateId` 可能指向别的条目，调用方只能使用最近一次搜索返回的候选；`name` 非空；`action` 必须属于清单的 `actions`，未声明的操作被宿主拒绝。
+- `action` 为 `openPage` 的候选必须带非空的 `page`（字幕所在网页的地址：HTTPS、443 端口、不含凭据，主机与清单 `searchHosts` 逐项相等）；缺失或为空时整次搜索按解析失败处理，地址不合规的候选被丢弃并把结果标记为不完整。其他操作不读取 `page`。
+- 搜索返回后，宿主立即为每个 `load` 候选调用 `download(candidateId)`，得到 `{url, formatHint}`；用户选中候选时宿主直接下载该地址。`url` 必须是无凭据的 HTTPS 地址，主机与清单 `downloadHosts` 逐项相等，否则宿主拒绝下载。下载地址只留在宿主内存，不进入候选列表。
+
+### 宿主约束
+
+- `search` 只能访问 `searchHosts`，`download` 解析出的地址只能属于 `downloadHosts`；每次重定向都重新校验目的地，保留 TLS 校验。
+- 字幕请求使用按来源分区的独立会话，不带视频站点的 Cookie、账号和自定义请求头，也不走浏览器回退。
+- 字幕请求发送 `Accept-Encoding: identity`，单份字幕上限 4 MiB，按未压缩字节计算。
+- 候选只在所属来源内有效。宿主不直接使用脚本的 `candidateId`：每次搜索都把它改写成绑定来源与查询批次的不透明 ID，`download` / `page` 时按授权表核对会话与来源——旧批次、其他来源、已停用来源或已关闭会话的 ID 一律被拒绝，并引导重新搜索。
+- 一次搜索共用 10 秒预算，覆盖脚本的 `search` 和宿主为每个 `load` 候选调用 `download(candidateId)`；宿主下载字幕文件另有 20 秒。请求选项 `timeout`（非负整数，单位毫秒）只能缩短等待：实际超时取它与本次调用剩余时间的较小值，省略时等于剩余时间。
+
+### 例子：迅雷
+
+`https://api-shoulei-ssl.xunlei.com/oracle/subtitle?name={词}` 返回模糊匹配的 JSON，`data` 每行含 `url`、`name` 和可选的 `languages`。脚本只保留下载主机上、HTTPS 且文件名以 `.ass`, `.ssa`, `.srt` 或 `.vtt` 结尾的行；`name` 不是字符串或 `languages` 不是数组的行同样跳过，不让整次搜索失败；`data` 不是数组直接报错。搜索请求固定用原生模式（`mode: 'native'`），不触发浏览器回退。下载主机不在清单或地址含凭据时仍由宿主拒绝。
+
+```js
+const SEARCH = 'https://api-shoulei-ssl.xunlei.com/oracle/subtitle?name='
+const DOWNLOAD = 'https://subtitle.v.geilijiasu.com/'
+const downloads = new Map()
+const mistyped = (value, check) => value != null && !check(value)
+Park.register({
+  key: 'xunlei', name: '迅雷', version: '0.1.2', apiVersion: 2,
+  type: 'subtitle', homepage: 'https://api-shoulei-ssl.xunlei.com',
+  domains: ['api-shoulei-ssl.xunlei.com'],
+  async search({keyword}) {
+    downloads.clear()
+    const rows = JSON.parse(await this.http.text(SEARCH + encodeURIComponent(keyword), {mode: 'native'})).data
+    if (!Array.isArray(rows)) throw new Error('invalid_response')
+    const items = []
+    for (const row of rows) {
+      if (typeof row?.url !== 'string' || !row.url.startsWith(DOWNLOAD)) continue
+      if (mistyped(row.name, v => typeof v === 'string') || mistyped(row.languages, Array.isArray)) continue
+      const file = row.url.split(/[?#]/)[0].split('/').pop()
+      if (!/\.(vtt|srt|ass|ssa)$/i.test(file)) continue
+      const candidateId = String(items.length)
+      const formatHint = file.split('.').pop().toLowerCase()
+      downloads.set(candidateId, {url: row.url, formatHint})
+      items.push({
+        candidateId, name: row.name || file, action: 'load', formatHint,
+        ...(row.languages?.length ? {language: row.languages.join('/')} : {}),
+      })
+    }
+    return {items, partial: false}
+  },
+  download(candidateId) { return downloads.get(candidateId) },
+})
+```

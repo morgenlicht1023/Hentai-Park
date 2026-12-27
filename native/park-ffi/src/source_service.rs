@@ -51,11 +51,18 @@ pub use subscriptions::{SubscriptionDimension, SubscriptionSite};
 mod voice;
 pub use voice::VoiceCue;
 mod recordings;
+mod video_subtitles;
 pub use recordings::LiveRecording;
 mod live_chat;
 pub use live_chat::{ChatMessage, LiveChatOutput};
 pub use plugins::{BundledScripts, PluginChange, PluginOffer, PluginUpdates};
 pub use updates::{AppRelease, UpdateProgress};
+pub(crate) use video_subtitles::parse_subtitle_bytes;
+pub use video_subtitles::{parse_video_subtitle, VideoCue, VideoSubtitle};
+mod subtitle_search;
+pub use subtitle_search::{
+    SubtitleCandidate, SubtitleFailure, SubtitleGroup, SubtitleProvider, SubtitleQuery,
+};
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum SourceFailure {
@@ -93,6 +100,12 @@ pub enum SourceFailure {
     AccessDenied,
     #[error("not_found")]
     NotFound,
+    #[error("archive")]
+    Archive,
+    #[error("encoding")]
+    Encoding,
+    #[error("no_timeline")]
+    NoTimeline,
 }
 type Result<T> = std::result::Result<T, SourceFailure>;
 
@@ -222,6 +235,7 @@ pub struct SourceService {
     catalog: Arc<SourceCatalog>,
     routes: Arc<RouteHost>,
     translations: std::sync::Mutex<translation::TranslationState>,
+    polyfills: Arc<str>,
     covers: std::sync::Mutex<std::collections::HashMap<String, std::sync::Weak<SourceImages>>>,
 }
 
@@ -588,6 +602,7 @@ fn open_source_service(
     browser: Option<Arc<dyn park_runtime::BrowserTransport>>,
 ) -> Result<Arc<SourceService>> {
     park_domain::install_crash_diagnostics();
+    let polyfills: Arc<str> = Arc::from(polyfills);
     let root = PathBuf::from(support).join("park");
     let sessions = Arc::new(Sessions::new(&root));
     let routes = RouteHost::open_with_browser(
@@ -605,18 +620,24 @@ fn open_source_service(
     let catalog = match browser {
         Some(browser) => SourceCatalog::new_with_browser(
             &root,
-            polyfills,
+            polyfills.to_string(),
             sessions,
             routes.transport.clone(),
             browser,
         ),
-        None => SourceCatalog::new(&root, polyfills, sessions, routes.transport.clone()),
+        None => SourceCatalog::new(
+            &root,
+            polyfills.to_string(),
+            sessions,
+            routes.transport.clone(),
+        ),
     };
     Ok(Arc::new(SourceService {
         persistent_cache: Default::default(),
         catalog: Arc::new(catalog),
         routes,
         translations: Default::default(),
+        polyfills,
         covers: Default::default(),
     }))
 }

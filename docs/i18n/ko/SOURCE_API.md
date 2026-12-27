@@ -573,7 +573,8 @@ await this.http.request({
 | `CLOUDFLARE` | '인증하기': 내장 브라우저 열기 |
 | `CONFIRM_REQUIRED` | '확인하기': 플러그인이 선언한 접근 확인을 사용자가 마칠 때까지 대기 (`extra.url`이 확인 페이지) |
 | `LOGIN_REQUIRED` | '로그인하기': 사이트 설정의 계정 영역 열기 |
-| `NOT_FOUND` | '콘텐츠가 없습니다' 표시 |
+| `NOT_FOUND` | '콘텐츠가 없습니다' 표시. 자막 소스의 `search`가 던지면 일치 항목이 없다는 뜻이며 빈 목록으로 처리 |
+| `RATE_LIMITED` | 자막 소스에서만 인식: 소스의 요청 제한과 상태 코드를 표시하고 나중에 다시 시도 |
 | `BLOCKED` | '접근 제한' 표시 (IP 차단, 할당량 소진 등). 이미지는 다시 시도하지 않음 |
 | `NETWORK` | '네트워크에 연결하지 못했습니다'와 원인, '다시 시도' 표시 |
 | `HTTP` / `PARSE` / `UNSUPPORTED` / `CONFIG` | 플러그인의 메시지와 '다시 시도' 표시 |
@@ -775,3 +776,105 @@ liveChatEvent(state, event) {
 선술집 소스는 `type: 'tavern', category: 'tavern'`을 선언하고 목록 항목에 `mediaKind: 'tavern'`과 `tavernKind: 'character' | 'lorebook'`을 지정합니다. `tavernAsset(id)`을 구현하면 해당 기능이 자동으로 공개됩니다. 전체 JSON은 `{kind, format: 'json', data}`, 표준 카드 메타데이터가 포함된 PNG는 `{kind: 'character', format: 'png', url}`을 반환합니다. URL과 모든 리디렉션은 선언된 도메인의 자격 증명이 없는 공개 HTTPS여야 하며 최대 12 MiB입니다. 표지만 있는 이미지나 외부 스크립트를 사용하지 마세요.
 
 공용 Rust 서비스를 쓰는 클라이언트와 Web 서버는 `{kind: 'character', format: 'charx', url}`도 지원합니다. 압축 파일 루트의 `card.json`을 JSON 캐릭터 카드로 저장합니다. 압축 파일은 최대 192 MiB까지 임시 파일에 저장합니다. 추출한 카드의 크기 제한은 12 MiB입니다.
+
+## 동영상 자막 소스
+
+동영상 플레이어의 온라인 자막은 별도의 자막 소스 목록 [`assets/sources/subtitles/index.json`](../../../assets/sources/subtitles/index.json)을 사용합니다. `assets/sources/index.json`에는 등록되지 않으므로 사이트 목록, 홈, 작품 검색, 즐겨찾기, 시청 진행 정보에 나타나지 않습니다. 자막 소스는 앱에 포함되고 빌드 때 목록에서 등록되며, 저장소에서 설치하거나 업데이트하지 않습니다.
+
+### 켜기와 끄기
+
+- 이 절의 켜기·끄기 동작은 자막 검색 패널이 있는 버전에 적용됩니다. AVSub는 기본으로 꺼져 있으며 자막 상세 페이지만 엽니다. Xunlei와 Subtitle Cat은 기본으로 켜져 있습니다. 사용자는 자막 메뉴의 '소스 관리'에서 소스마다 켜고 끌 수 있고, 이 설정은 현재 데이터 분할에 저장되며 한 번의 검색에서 고른 소스와는 별개입니다.
+- 소스를 끄면 더 이상 검색하지 않고, 진행 중인 검색과 다운로드는 취소되며, 해당 소스의 후보는 무효가 됩니다. 다시 켠 뒤에는 사용자가 다시 검색합니다.
+- 모두 끄면 온라인 검색을 쓸 수 없고 '소스 관리'와 로컬 불러오기만 남습니다. 이미 적용된 자막과 로컬 불러오기는 소스를 켜고 끄는 영향을 받지 않습니다.
+
+### 목록 필드
+
+`index.json`은 배열이고, 각 항목은 같은 폴더에 있는 스크립트 하나에 해당합니다. 빌드 때 항목마다 검사하며, 하나라도 어기면 빌드가 실패합니다.
+
+```json
+[
+  {
+    "providerId": "xunlei",
+    "name": "迅雷",
+    "version": "0.1.2",
+    "apiVersion": 2,
+    "file": "xunlei.js",
+    "status": "verified",
+    "searchHosts": ["api-shoulei-ssl.xunlei.com"],
+    "downloadHosts": ["subtitle.v.geilijiasu.com"],
+    "actions": ["load"]
+  }
+]
+```
+
+| 필드 | 규칙 |
+| --- | --- |
+| `providerId` | 스크립트의 `key`와 같은 고정 ID. `[A-Za-z0-9_-]` 1–100자, `_app`은 불가, 목록 안에서 중복 불가 |
+| `name` | 비어 있지 않은 표시 이름 |
+| `version` | 스크립트의 `version`과 완전히 일치 |
+| `apiVersion` | 고정값 `2` |
+| `file` | 이 폴더 안의 스크립트 파일 이름. `.`으로 시작할 수 없고 `/`, `\`, `:`를 담을 수 없음 |
+| `status` | `verified`는 검색 호스트와 다운로드 호스트를 모두 확인했음, `search-only`는 검색 호스트만 확인했고 직접 불러오기가 불가함 |
+| `searchHosts` | 비어 있지 않은 배열. `search`가 접근할 수 있는 호스트. ASCII 영숫자, `.`, `-`만으로 이루어진 정확한 소문자 표기이며 스킴, 경로, 포트, 끝의 점이 없고 중복되지 않음 |
+| `downloadHosts` | 다운로드 주소로 허용되는 호스트. 규칙은 `searchHosts`와 같음. `verified` 소스는 비어 있을 수 없고 `search-only` 소스는 빈 배열이어야 함 |
+| `actions` | 비어 있지 않은 배열. `load`(다운로드 후 불러오기) 또는 `openPage`(웹 페이지 열기)이며 중복 불가. `load`가 있으면 `downloadHosts`는 비어 있을 수 없음 |
+
+### 스크립트 능력
+
+자막 스크립트는 사이트 스크립트와 같이 `Park.register`로 등록합니다. `type`은 항상 `subtitle`이고, `key`와 `version`은 목록과 일치해야 하며, `domains`에 검색 호스트를 적습니다. 런타임은 소스를 열 때 목록과 스크립트를 다시 대조하고, 맞지 않으면 호환되지 않는 것으로 처리합니다.
+
+```js
+async search({ keyword }) {}  // 필수: {items, partial} 반환
+download(candidateId) {}      // load를 선언한 경우에만 필요: {url, formatHint} 반환
+```
+
+- `search({ keyword })`: `keyword`는 앞뒤 공백을 제거한 검색어로, 사용자가 검색을 확정한 뒤에만 보내지며 동영상 사이트의 Cookie, 재생 주소, 페이지 주소를 담지 않습니다. `items`는 후보 배열이고 일치하는 항목이 없으면 빈 배열입니다. `partial`이 `true`면 결과가 불완전하다는 뜻입니다. 인증 페이지, 요청 제한, 응답 구조 오류는 반드시 오류로 던져야 하며 빈 목록으로 처리하지 않습니다.
+- 오류 의미: 요청 제한은 `RATE_LIMITED`, 사용자 확인이 필요하면 `CONFIRM_REQUIRED` 또는 `CLOUDFLARE`를 던지며, 호스트는 이를 각각 요청 제한과 확인 필요로 분류합니다. 일치하는 항목이 없을 때는 빈 배열을 반환하거나 `NOT_FOUND`를 던지는 것이 같은 의미입니다.
+- 후보는 `{candidateId, name, language?, formatHint?, edition?, action}` 형태입니다. `candidateId`는 비어 있지 않고 현재 검색 안에서 유일하지만, 스크립트 내부 디스크립터 표의 색인일 뿐이며 한 번의 검색이 돌려준 같은 결과 묶음 안에서만 유효합니다. 다시 검색하면 이전 `candidateId`는 다른 항목을 가리킬 수 있으므로, 호출 쪽에서는 가장 최근 검색이 돌려준 후보만 사용할 수 있습니다. `name`은 비어 있으면 안 되고, `action`은 목록의 `actions`에 속해야 하며, 선언되지 않은 동작은 호스트가 거부합니다.
+- `action`이 `openPage`인 후보에는 비어 있지 않은 `page`(자막이 있는 웹 페이지 주소. HTTPS, 443 포트, 자격 증명 없음, 호스트가 목록의 `searchHosts` 중 하나와 정확히 같음)가 반드시 있어야 합니다. `page`가 없거나 비어 있으면 검색 전체를 구문 분석 실패로 처리하고, 주소 규칙을 지키지 않는 후보는 버리며 결과를 불완전으로 표시합니다. 다른 동작은 `page`를 읽지 않습니다.
+- `search`가 반환된 직후 호스트가 `load` 후보마다 `download(candidateId)`를 호출해 `{url, formatHint}`를 얻으며, 사용자가 후보를 고르면 호스트가 그 주소를 바로 내려받습니다. `url`은 자격 증명이 없는 HTTPS 주소여야 하고 호스트가 목록의 `downloadHosts` 중 하나와 정확히 같아야 하며, 그렇지 않으면 호스트가 다운로드를 거부합니다. 다운로드 주소는 호스트 메모리에만 남고 후보 목록에는 들어가지 않습니다.
+
+### 호스트 제약
+
+- `search`는 `searchHosts`에만 접근할 수 있고, `download`가 해석한 주소는 `downloadHosts`에 속해야 합니다. 리디렉션마다 대상을 다시 검사하고 TLS 검증은 유지합니다.
+- 자막 요청은 소스별로 나뉜 전용 세션을 쓰며, 동영상 사이트의 Cookie, 계정, 사용자 지정 요청 헤더를 보내지 않고 브라우저 폴백도 하지 않습니다.
+- 자막 요청은 `Accept-Encoding: identity`를 보내고, 자막 한 파일의 상한은 4 MiB로 압축되지 않은 바이트 수로 셉니다.
+- 후보는 해당 소스 안에서만 유효합니다. 호스트는 스크립트의 `candidateId`를 그대로 넘기지 않고, 검색할 때마다 소스와 검색 묶음에 묶인 불투명한 ID로 바꿉니다. `download` / `page` 때 권한 표와 대조하며, 이전 묶음의 ID, 다른 소스의 ID, 꺼진 소스나 닫힌 세션의 ID는 거부하고 다시 검색하도록 안내합니다.
+- 검색 한 번은 10초 예산을 공유하며 스크립트의 `search`와 호스트가 `load` 후보마다 `download(candidateId)`를 호출하는 처리를 포함합니다. 호스트가 자막 파일을 내려받는 시간은 별도로 20초입니다. 요청 옵션 `timeout`(0 이상의 정수, 밀리초)은 대기 시간을 줄이는 데만 쓸 수 있습니다. 실제 제한 시간은 이 값과 현재 호출의 남은 시간 중 작은 값이며, 생략하면 남은 시간과 같습니다.
+
+### 예: 迅雷
+
+`https://api-shoulei-ssl.xunlei.com/oracle/subtitle?name={검색어}`는 유사 일치 결과를 JSON으로 돌려주며, `data`의 각 행에 `url`, `name`, 선택적 `languages`가 들어 있습니다. 스크립트는 다운로드 호스트 위에서 HTTPS이면서 파일 이름이 `.ass`, `.ssa`, `.srt` 또는 `.vtt`로 끝나는 행만 남깁니다. `name`이 문자열이 아니거나 `languages`가 배열이 아닌 행도 검색 전체를 실패하게 하지 않고 건너뛰며, `data`가 배열이 아니면 바로 오류를 냅니다. 검색 요청은 항상 네이티브 모드(`mode: 'native'`)로 보내며 브라우저로 대체하지 않습니다. 다운로드 호스트가 목록에 없거나 주소에 자격 증명이 있으면 여전히 호스트가 거부합니다.
+
+```js
+const SEARCH = 'https://api-shoulei-ssl.xunlei.com/oracle/subtitle?name='
+const DOWNLOAD = 'https://subtitle.v.geilijiasu.com/'
+const downloads = new Map()
+const mistyped = (value, check) => value != null && !check(value)
+Park.register({
+  key: 'xunlei', name: '迅雷', version: '0.1.2', apiVersion: 2,
+  type: 'subtitle', homepage: 'https://api-shoulei-ssl.xunlei.com',
+  domains: ['api-shoulei-ssl.xunlei.com'],
+  async search({keyword}) {
+    downloads.clear()
+    const rows = JSON.parse(await this.http.text(SEARCH + encodeURIComponent(keyword), {mode: 'native'})).data
+    if (!Array.isArray(rows)) throw new Error('invalid_response')
+    const items = []
+    for (const row of rows) {
+      if (typeof row?.url !== 'string' || !row.url.startsWith(DOWNLOAD)) continue
+      if (mistyped(row.name, v => typeof v === 'string') || mistyped(row.languages, Array.isArray)) continue
+      const file = row.url.split(/[?#]/)[0].split('/').pop()
+      if (!/\.(vtt|srt|ass|ssa)$/i.test(file)) continue
+      const candidateId = String(items.length)
+      const formatHint = file.split('.').pop().toLowerCase()
+      downloads.set(candidateId, {url: row.url, formatHint})
+      items.push({
+        candidateId, name: row.name || file, action: 'load', formatHint,
+        ...(row.languages?.length ? {language: row.languages.join('/')} : {}),
+      })
+    }
+    return {items, partial: false}
+  },
+  download(candidateId) { return downloads.get(candidateId) },
+})
+```

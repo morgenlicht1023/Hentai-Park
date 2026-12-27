@@ -1,6 +1,8 @@
 package com.hentaipark.hentai_park
 
 import android.animation.ValueAnimator
+import android.os.Build
+import android.view.View
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.animation.core.CubicBezierEasing
@@ -26,6 +28,7 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.hideFromAccessibility
@@ -40,6 +43,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.graphics.Insets
+import androidx.core.view.OnApplyWindowInsetsListener
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsAnimationCompat
+import androidx.core.view.WindowInsetsCompat
 
 internal val LocalAppLocked = compositionLocalOf { false }
 internal val LocalWindowFocusCount = compositionLocalOf { 0 }
@@ -632,6 +641,7 @@ internal fun AdaptiveSheet(
                 contentColor = colors.onSurface,
                 tonalElevation = 0.dp,
             ) {
+                SheetImeResync()
                 Column(
                     Modifier
                         .fillMaxWidth()
@@ -646,6 +656,77 @@ internal fun AdaptiveSheet(
         ReaderTheme(prefs, dark = true) { body() }
     } else {
         body()
+    }
+}
+
+/**
+ * 键盘收起后把弹窗窗口的 IME 内边距拉回 0。
+ *
+ * ModalBottomSheet 的根布局靠 imePadding 避让键盘（material3 ModalBottomSheet.kt:186）。平台在键盘
+ * 收起动画结束后不再派发终态 insets（InsetsController.onStateChanged 比较状态时排除不可见的 IME
+ * 源），而 Compose 的 InsetsListener 在 onEnd 里写回的是上一次派发——键盘弹出时的 insets；窗口没有
+ * IME 控制权时本地状态也不会被平台强制改成隐藏。于是 imePadding 停在键盘高度上，面板和遮罩悬在
+ * 半空且不自愈（ADJUST_NOTHING 弹窗不会再因布局变化触发派发）。
+ *
+ * 这里挂在弹窗内容视图上：记下键盘动画最后一帧的 IME 高度，动画收在 0 就在 onEnd 里先于 Compose
+ * 补发一次 insets，并把之后派发里的 IME 固定成隐藏，直到下一次键盘动画开始。Compose 的状态回到 0
+ * 后重算布局，面板随之贴回底部。
+ */
+@Composable
+private fun SheetImeResync() {
+    val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+    DisposableEffect(window) {
+        val content = window?.decorView?.findViewById<View>(android.R.id.content)
+        if (content == null || Build.VERSION.SDK_INT < 30) return@DisposableEffect onDispose {}
+        val listener = SheetImeListener(content)
+        ViewCompat.setWindowInsetsAnimationCallback(content, listener)
+        ViewCompat.setOnApplyWindowInsetsListener(content, listener)
+        onDispose {
+            ViewCompat.setWindowInsetsAnimationCallback(content, null)
+            ViewCompat.setOnApplyWindowInsetsListener(content, null)
+        }
+    }
+}
+
+/** 键盘收起后补一次 insets 派发并固定 IME 隐藏，见 [SheetImeResync]。 */
+private class SheetImeListener(private val view: View) :
+    WindowInsetsAnimationCompat.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE),
+    OnApplyWindowInsetsListener {
+
+    private var lastInsets: WindowInsetsCompat? = null
+    private var lastBottom = 0
+    private var hidden = false
+
+    override fun onApplyWindowInsets(v: View, insets: WindowInsetsCompat): WindowInsetsCompat {
+        lastInsets = insets
+        if (!hidden || insets.getInsets(WindowInsetsCompat.Type.ime()).bottom == 0) return insets
+        return WindowInsetsCompat.Builder(insets)
+            .setInsets(WindowInsetsCompat.Type.ime(), Insets.NONE)
+            .setVisible(WindowInsetsCompat.Type.ime(), false)
+            .build()
+    }
+
+    override fun onPrepare(animation: WindowInsetsAnimationCompat) {
+        if (animation.typeMask and WindowInsetsCompat.Type.ime() != 0) hidden = false
+    }
+
+    override fun onProgress(
+        insets: WindowInsetsCompat,
+        runningAnimations: List<WindowInsetsAnimationCompat>,
+    ): WindowInsetsCompat {
+        lastBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+        return insets
+    }
+
+    override fun onEnd(animation: WindowInsetsAnimationCompat) {
+        if (animation.typeMask and WindowInsetsCompat.Type.ime() == 0) return
+        hidden = lastBottom == 0 && animation.fraction >= 1f
+        if (hidden) {
+            // Compose 自己的 onEnd 把最近一次派发写回状态，而这次派发先于它到达：补发隐藏态，
+            // 它写回的就是 0，不会先跳回键盘高度再落下来。
+            lastInsets?.toWindowInsets()?.let(view::dispatchApplyWindowInsets)
+        }
+        view.requestApplyInsets()
     }
 }
 

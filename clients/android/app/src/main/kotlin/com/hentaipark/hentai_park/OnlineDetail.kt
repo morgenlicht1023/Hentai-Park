@@ -352,7 +352,7 @@ internal fun OnlineDetail(store:ProgressStore, source:String,id:String,preview:J
     val index=selected
     BackHandler(index!=null){selected=null}
     if(index!=null && media.isNotEmpty()){
-        DetailGallery(source,id,title,media,index,images,prefs,onClose={selected=null}) { selected=it }
+        DetailGallery(store,source,id,title,media,index,images,prefs,workCode=item.optString("workCode").takeIf{it.isNotBlank()},onClose={selected=null}) { selected=it }
         return
     }
     var historyAttempt by remember(source,id){mutableIntStateOf(0)}
@@ -754,6 +754,7 @@ internal fun OnlineDetail(store:ProgressStore, source:String,id:String,preview:J
 
 @Composable
 internal fun DetailGallery(
+    store: ProgressStore,
     source: String,
     id: String,
     title: String,
@@ -761,6 +762,7 @@ internal fun DetailGallery(
     index: Int,
     images: SourceImages?,
     prefs: ReaderPreferences,
+    workCode: String? = null,
     onClose: (() -> Unit)? = null,
     select: (Int) -> Unit,
 ) {
@@ -823,6 +825,7 @@ internal fun DetailGallery(
                     )
                 } else if (page == pager.settledPage) {
                     ArticleVideo(
+                        store = store,
                         source = source,
                         work = id,
                         title = title,
@@ -831,6 +834,7 @@ internal fun DetailGallery(
                         prefs = prefs,
                         onBack = closeAction,
                         onFullscreenChange = { videoFullscreen = it },
+                        workCode = workCode,
                     )
                 } else {
                     val poster = block.optString("preview")
@@ -1016,6 +1020,7 @@ internal fun PostPicture(
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 private fun ArticleVideo(
+    store: ProgressStore,
     source: String,
     work: String,
     title: String,
@@ -1024,15 +1029,41 @@ private fun ArticleVideo(
     prefs: ReaderPreferences,
     onBack: () -> Unit,
     onFullscreenChange: (Boolean) -> Unit,
+    workCode: String? = null,
 ) {
     val episode = block.optString("episodeId").ifBlank { block.optString("id").ifBlank { "media:$page" } }
     val context = LocalContext.current
     val activity = remember(context) { context.activity() }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val player = remember { createParkPlayer(context) }
     val appLocked = LocalAppLocked.current
     val windowFocusCount = LocalWindowFocusCount.current
+    // 附件有稳定编号时才有分集身份；临时页码不作为键，字幕只对当次会话生效。
+    val subtitleTarget = remember { java.util.concurrent.atomic.AtomicReference<VideoSubtitleView?>() }
+    val pvTarget = remember { java.util.concurrent.atomic.AtomicReference<VideoControls?>() }
+    val subtitleSession = remember(source, work, episode) { VideoSubtitleSession() }
+    var subtitlePanelOpen by remember(source, work, episode) { mutableStateOf(false) }
+    val subtitleContext = remember(source, work, episode) {
+        VideoSubtitleContext(
+            attachmentChapter(episode)?.let { ChapterKey(source, work, it) },
+            workCode?.takeIf { it != work },
+            subtitleTitle(title, work),
+            null,
+        )
+    }
+    DisposableEffect(subtitleSession) { onDispose { subtitleSession.invalidate() } }
+    RememberVideoSubtitles(store, prefs, subtitleContext.key, subtitleSession)
+    // AndroidView 的 onRelease 只在视图被回收时触发；离开组合时也必须释放，保证同一时刻只有一个外部字幕层。
+    DisposableEffect(Unit) {
+        onDispose { subtitleTarget.get()?.release(); subtitleTarget.set(null) }
+    }
+    SyncVideoSubtitles(
+        player, subtitleSession,
+        view = { subtitleTarget.get() },
+        onApplied = { pvTarget.get()?.let { it.refreshBuiltinCues(); it.subtitlesChanged() } },
+    )
+    if (subtitlePanelOpen) VideoSubtitlePanel(subtitleContext, subtitleSession, player) { subtitlePanelOpen = false }
     val view = androidx.compose.ui.platform.LocalView.current
-    val player = remember { createParkPlayer(context) }
 
     var displayMode by rememberSaveable(source, work, episode) { mutableStateOf(VideoDisplay.Inline) }
     val fullscreen = displayMode != VideoDisplay.Inline
@@ -1193,7 +1224,14 @@ private fun ArticleVideo(
                             { prefs.videoDoubleTapSeekSeconds * 1000L },
                             menuColors,
                             pageHorizontally = true,
+                            openVideoSubtitles = { subtitlePanelOpen = true },
                         ).apply {
+                            pvTarget.set(this)
+                            subtitleTarget.get()?.release()
+                            subtitleTarget.set(VideoSubtitleView(this.view, player))
+                            // 画面控件重建后字幕层是新的空白层：这一帧布局完就重放当前字幕，不等下一次切换来源。
+                            this.view.post { subtitleSession.onChange() }
+                            subtitlesOn = { subtitleSession.mode != Mode.OFF }
                             onFullscreen = { expanded ->
                                 val size = player.videoSize
                                 displayMode = when {
@@ -1221,6 +1259,9 @@ private fun ArticleVideo(
                         }
                     },
                     onRelease = { pv ->
+                        subtitleTarget.get()?.release()
+                        subtitleTarget.set(null)
+                        pvTarget.set(null)
                         pv.controls?.release()
                         pv.player = null
                     },
