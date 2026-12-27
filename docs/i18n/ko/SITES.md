@@ -33,8 +33,8 @@ Apple 기기에서 로그인한 후 서재의 사이트 즐겨찾기에서 E-Hen
 | 화보 | PixiBB · 슈런 · PornPics · CosplayTele · NudeCosplay |
 | 일러스트 | Danbooru · yande.re · Gelbooru |
 | 동인지 / 만화 | E-Hentai · 禁漫天堂 · nhentai · 绅士漫画 · 哔咔漫画 |
-| 성인 애니메이션 | Hanime1 · Hanime.tv · Rule34Video · Iwara · HentaiHaven |
-| JAV | MissAV · JableTV · 123AV · SupJav |
+| 성인 애니메이션 | Hanime1 · Hanime.tv · Rule34Video · Iwara · HentaiHaven · Avbebe |
+| JAV | MissAV · JableTV · 123AV · SupJav · Javrate |
 | 성인 영상 | Pornhub · XVideos · xHamster · 91porn · SpankBang · Eporner · Thumbzilla · iXXX · TubeSafari · 肉视频 |
 | 짧은 영상 | Tik.porn · Fyptt · SOOP 短视频 · Pornhub Shorties · SWAG 短视频 · PopkonTV 短视频 · RedGifs · Fansly |
 | AI 단편 드라마 | 黄豆短剧 · 91短剧 · 黄果短剧 · 肉视频短剧 |
